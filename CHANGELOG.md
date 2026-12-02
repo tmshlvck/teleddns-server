@@ -8,6 +8,42 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.7] — 2026-12-02
+
+relativelylight 0.6 underneath, and a cleanup pass. **No config key changed and no migration was
+added**, so this upgrade is not one-way: the 0.4.6 binary still starts on a database 0.4.7 has run
+on.
+
+### Upgrading
+
+- Nothing to do. No config key was added, renamed or removed, and the schema is unchanged (neither
+  teleddns nor relativelylight 0.6 adds a migration), so rolling back is installing 0.4.6 again.
+
+### Changed
+
+- **relativelylight 0.6** (was 0.5.0). What an operator or user notices:
+  - **A console save the database refuses** (a zone origin or group name that already exists, say)
+    reopens the form with the input kept and a message under the field, answered `422`. It was a
+    bare `409` error page.
+  - **Profile cards keep their place.** Confirming with an SSO provider or creating an API key no
+    longer moves cards between the two columns.
+  - **A refused new password no longer spends the confirmation**: the TOTP code or provider
+    confirmation still works for the corrected submit, on `/profile` and on a manager's reset.
+  - **An SSO "Confirm with …" after a refused submit returns to a page that loads** (was a `405`).
+  - A row label that cannot be computed now stops the server at startup, naming the table, instead
+    of failing the first console page that shows it.
+- **Deleting a zone through the API lets the database remove its records**, as the console already
+  did (every record table cascades from its zone since `m0009`). Each record is still audited
+  separately. A zone delete that fails is now reported as a `500`; it used to be ignored and
+  answered `200`.
+- **DDNS checks the caller's grant once per hostname** instead of once per address family. A request
+  for a name the caller may not update is logged once (`result = "notyours"`), where a dual-stack
+  update logged it twice.
+- Internal cleanup with no visible effect: the native API and the CF facade share one record
+  permission check and one zone lookup; the A and AAAA update paths in DDNS are one; the audit sink
+  writes its delete rows through one path. AGENTS.md describes relativelylight as it is now rather
+  than release by release.
+
 ## [0.4.6] — 2026-11-22
 
 relativelylight 0.5 underneath: API keys, the accounts tables and the timezone picker are now the

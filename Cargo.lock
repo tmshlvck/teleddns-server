@@ -3874,7 +3874,7 @@ dependencies = [
 
 [[package]]
 name = "teleddns-server"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "askama",
  "async-trait",
