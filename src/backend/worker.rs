@@ -292,11 +292,11 @@ async fn process(
             // Success: drop the journal row.
             sync_task::Entity::delete_by_id(id).exec(db).await?;
             last_push.store(now(), Ordering::Relaxed);
-            metrics.backend_push.with_label_values(&[&task.kind, "ok"]).inc();
+            metrics.backend_push.with_label_values(&[task.kind.as_str(), "ok"]).inc();
             tracing::info!(origin = %task.origin, kind = %task.kind, "pushed to backend");
         }
         Err(e) => {
-            metrics.backend_push.with_label_values(&[&task.kind, "error"]).inc();
+            metrics.backend_push.with_label_values(&[task.kind.as_str(), "error"]).inc();
             let attempts = task.attempts + 1;
             let mut am: sync_task::ActiveModel = sync_task::Entity::find_by_id(id)
                 .one(db)

@@ -2,7 +2,7 @@
 name = "teleddns-server"
 version = "0.4.8"
 edition = "2021"
-rust-version = "1.89"   # relativelylight 0.6 (webauthn-rs 0.6) declares the same
+rust-version = "1.94"   # sea-orm 2.0.4 and sqlx 0.9 declare it (relativelylight 0.6 itself: 1.89)
 license = "GPL-3.0-or-later"
 description = "Co-located DNS management + Dynamic DNS server for a Knot DNS master"
 default-run = "teleddns-server"
