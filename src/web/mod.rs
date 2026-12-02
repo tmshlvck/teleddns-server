@@ -29,7 +29,7 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use relativelylight::auth::{self, Identity};
-use relativelylight::crud::{Admin, Engine, Outcome, ViewState, CSS, JS};
+use relativelylight::crud::{Admin, Engine, Outcome, Table, ViewState, CSS, JS};
 use relativelylight::middleware::RealIp;
 use relativelylight::time::{self, Tz};
 
@@ -154,6 +154,7 @@ fn card(width_rem: u32, body: &str) -> String {
 /// link one renders has to be a write the other accepts, and `submit` refuses an entity this panel
 /// doesn't list before it consults any gate.
 fn panel(engine: &Engine) -> Admin<'_> {
+    let t = |slug| Table::new(engine, slug);
     // No component title: the navbar brand is the page's one heading.
     Admin::new(engine)
         // A path per model — /admin/zone, /admin/rr_a — so a deep link says what it is.
@@ -163,87 +164,87 @@ fn panel(engine: &Engine) -> Admin<'_> {
         // record tables. Tables without the column (users, groups, the audit log) ignore it.
         .filter("zone")
         .group("DNS")
-        .entity_with("zone", |t| {
-            t.title("Zones").description(
+        .table(
+            t("zone").title("Zones").description(
                 "DNS zones and their SOA. Creating a zone auto-generates the SOA and a default apex NS; \
                  record changes bump the serial and trigger a backend sync.",
             )
-        })
-        .rr_tables()
+        )
+        .rr_tables(engine)
         .separator()
         .group("Access")
-        .entity_with("auth_api_key", |t| {
+        .table(
             // Minted on the owner's `/profile`; a key made here would have no raw value anyone saw.
-            t.title("API keys").create(false).description(
+            t("auth_api_key").title("API keys").create(false).description(
                 "Bearer tokens for the HTTP API and DDNS, minted by each user on their profile page. A \
                  key has no rights of its own — it acts as its owner, so what it may touch is \
                  whatever that account's grants allow. Only the hash is stored.",
             )
-        })
-        .entity_with("zone_role", |t| {
-            t.title("Zone grants").description(
+        )
+        .table(
+            t("zone_role").title("Zone grants").description(
                 "Zone Manager: the group may manage every record in the zone, of any type, including \
                  deletes.",
             )
-        })
-        .entity_with("rr_role", |t| {
-            t.title("Record grants").description(
+        )
+        .table(
+            t("rr_role").title("Record grants").description(
                 "RR Manager: the group may create and update the A/AAAA set at one (zone, name) — what \
                  a DDNS client needs, and nothing else.",
             )
-        })
+        )
         .separator()
         .group("Accounts")
-        .entity_with("auth_user", |t| {
+        .table(
             // The id links to relativelylight's manager page (`auth::user::meta_model` declares it):
             // the one place that turns off a user's 2FA and the reset that revokes their sessions.
-            t.title("Users").description(
+            t("auth_user").title("Users").description(
                 "Login accounts — for people, and for devices that need their own narrow grant. Set \
                  an SSO provider on an account to make it external (no local password / 2FA). The id \
                  opens the account's credentials page: a password reset that signs the user out \
                  everywhere, and turning off a lost 2FA.",
             )
-        })
-        .entity_with("auth_group", |t| {
-            t.title("Groups").description(
+        )
+        .table(
+            t("auth_group").title("Groups").description(
                 "Groups carry the grants above; membership of `admin` is the Superadmin role.",
             )
-        })
-        .entity_with("auth_username_lockout", |t| {
-            t.title("Locked accounts").create(false).edit(false).description(
+        )
+        .table(
+            t("auth_username_lockout").title("Locked accounts").create(false).edit(false).description(
                 "Accounts with recent failed logins (console, DDNS HTTP Basic). Delete a row to \
                  unlock one immediately; otherwise it clears itself when the lockout expires.",
             )
-        })
-        .entity_with("auth_ip_lockout", |t| {
-            t.title("Locked addresses").create(false).edit(false).description(
+        )
+        .table(
+            t("auth_ip_lockout").title("Locked addresses").create(false).edit(false).description(
                 "Client addresses with recent failed credential checks — this is what brakes bearer- \
                  token guessing, which names no account. Delete a row to unlock.",
             )
-        })
+        )
         .separator()
         .group("Audit")
-        .entity_with("audit", |t| {
+        .table(
             // The `source` vocabulary belongs in the *table's* description, not the column's: a
             // field description renders under a form input, and this table is `read_only`, so it has
             // no form and the help would never be seen. `source` is the column an operator reads the
             // log by, and "cli" or "autocrud" mean nothing without the list.
-            t.read_only(true).per_page(50).range_filter("ts").title("Audit log").description(format!(
+            t("audit").read_only(true).per_page(50).range_filter("ts").title("Audit log").description(format!(
                 "Append-only record of every state-changing request (DDNS, API, CF facade, admin, \
                  auth). Read-only. The `source` column is one of: {}.",
                 crate::audit::SOURCES.join(", ")
             ))
-        })
+        )
 }
 
 /// The fourteen per-type record tables, added in one go. `(slug, type, description)`; the title is
 /// `RR <type>`. Each carries the zone in its own column, so `panel`'s shared filter reaches them all.
 trait RrTables<'a> {
-    fn rr_tables(self) -> Admin<'a>;
+    fn rr_tables(self, engine: &'a Engine) -> Admin<'a>;
 }
 
 impl<'a> RrTables<'a> for Admin<'a> {
-    fn rr_tables(mut self) -> Admin<'a> {
+    fn rr_tables(mut self, engine: &'a Engine) -> Admin<'a> {
         const RRS: [(&str, &str, &str); 14] = [
             ("rr_a", "A", "Address — maps a name to an IPv4 address."),
             ("rr_aaaa", "AAAA", "IPv6 address — maps a name to an IPv6 address."),
@@ -262,7 +263,7 @@ impl<'a> RrTables<'a> for Admin<'a> {
         ];
         for (slug, ty, desc) in RRS {
             let title = format!("RR {ty}");
-            self = self.entity_with(slug, move |t| t.title(title).description(desc));
+            self = self.table(Table::new(engine, slug).title(title).description(desc));
         }
         self
     }

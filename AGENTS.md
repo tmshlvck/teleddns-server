@@ -81,7 +81,7 @@ password + 2FA), then exercise `/api/...`.
 | `cfapi/` | Cloudflare facade (`/client/v4`) |
 | `backend/` | `Backend` trait, `log` + `knot` impls, `worker` (journal drain), `zonefile` (BIND render) |
 | `ops.rs` | `/healthcheck` + `/metrics` |
-| `net.rs` | just two middlewares (source admission via `ip_src_allowed`/`ops_ip_src_allowed`, access log — the library ships no logging, so the request log is ours). Neither resolves an address — both read the `RealIp` extension `relativelylight::middleware::resolve_real_ip` fills at the outermost layer. CIDR rules are `relativelylight::net`'s `parse_nets`/`in_nets` (both families and the `::ffff:` form) |
+| `net.rs` | just two middlewares (source admission via `ip_src_allowed`/`ops_ip_src_allowed`, access log — the library ships no logging, so the request log is ours). Neither resolves an address — both read the `RealIp` extension `relativelylight::middleware::resolve_real_ip` fills at the outermost layer. CIDR rules are parsed by `relativelylight::net::parse_nets` (both families; a `::ffff:` rule folded to IPv4), matched with `contains` against the canonical `RealIp` |
 | `metrics.rs` | Prometheus registry + instruments |
 | `sso.rs` | build relativelylight `Sso` (OIDC) from config; login-page buttons |
 | `web/` | the console, a plain MPA: `mod.rs` (page shell + the `get`/`post` handler pair behind `/admin/{entity}` + the login/profile/CSRF chrome + the profile's timezone card), `entities.rs` (the CRUD engine: every managed entity's labels, help and validators), `dashboard.rs` (the landing page) |
@@ -94,7 +94,7 @@ password + 2FA), then exercise `/api/...`.
   only HTML fragments and a write path. `app.rs` owns the axum router, `web/mod.rs` owns the page
   shell (Bootstrap 5's *stylesheet*, `crud::CSS`, and the library's two inlined scripts `crud::JS` + `time::JS`), and `api/openapi.rs`
   owns the whole OpenAPI document.
-- **One name for the admin group.** `app::ADMIN_GROUP` drives `Auth::admin_group`, the
+- **One name for the admin group.** `app::ADMIN_GROUP` drives `Auth::profile_managers`, the
   console gate in `web/entities.rs`, the Superadmin decision in `authz::user_groups`, the first-start seed,
   and `--break-glass`. Never write the literal `"admin"` again — a mismatch mints an
   "admin" outside the group the gate checks.
@@ -315,10 +315,17 @@ password + 2FA), then exercise `/api/...`.
   account's id to the library's manager page, `/profile/{id}` — the only path that turns off another
   user's 2FA and the reset that revokes the target's sessions and re-authenticates the admin. The
   console's form sets an account's *first* password only.
-- `relativelylight` is a **crates.io dependency** (`version = "0.5"`), which for a `0.x` crate is one
+- `relativelylight` is a **crates.io dependency** (`version = "0.6"`), which for a `0.x` crate is one
   compatible range: a patch release is picked up, a behaviour break bumps the minor and is not (0.4.1
   was the exception: it broke in a patch, though not in anything we use — read the changelog even for a
-  patch), and `Cargo.lock` pins the exact version regardless. We are on **0.5.0**. What 0.5 changed
+  patch), and `Cargo.lock` pins the exact version regardless. We are on **0.6.0**. What 0.6 changed
+  for us (library `docs/MIGRATION-0.6.md`): `Admin::table(Table::new(..))` replaces `entity_with`;
+  field hooks are setters (`on_write_str(dns::normalize_label)`, no `WriteTransform`); a row label is
+  `label_column` / `label_sql`, never a closure, and `crud.check()` runs every label at startup (so
+  `build_engine` is `async` and fallible); `Auth::profile_managers` replaces `admin_group`;
+  `IpLockout` takes an `IpAddr`; `Lockout`'s fields are private (log the config values instead);
+  `net::in_nets` is gone (`net.rs` matches with `contains`); and a constraint the database refuses
+  comes back from `Admin::submit` as `Outcome::Invalid` (a `422` with the form), not a `409`. What 0.5 changed
   for us (library `docs/MIGRATION-0.5.md`): only `sso` is a feature now (the rest is always
   compiled); everything in `crud` is imported from `crud::` (no `crud::ui::`/`seaorm::`/`engine::`);
   the engine's settings (`csrf`, `on_write`) are set on the `Engine` after `crud.into_engine()`; the
@@ -359,7 +366,7 @@ password + 2FA), then exercise `/api/...`.
   `resolve_real_ip` layer, `set_password` as a reset plus `reset_admin_access` for break-glass, an
   empty input on a *nullable* column stored as `NULL`, `NOT NULL` columns enforced as `required` (a
   hook-stamped column must be `read_only`), and `#[non_exhaustive]` public types (build them from
-  `Default` + setters, never a struct literal). Moving to `0.6` will be a read of the library's
+  `Default` + setters, never a struct literal). Moving to `0.7` will be a read of the library's
   `CHANGELOG.md` and `docs/MIGRATION-*.md`, not a version bump.
 - **Audit** is written by `audit.rs`, and **every path that writes or deletes app state goes through
   it** — there are exactly three ways in: the `WriteObserver` relativelylight fires for the admin

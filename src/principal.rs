@@ -178,7 +178,7 @@ pub async fn from_basic(
 
 /// The longer of the account's and the address's remaining lockout, if either is locked.
 async fn locked_for(app: &AppState, username: &str, ip: IpAddr) -> Option<i64> {
-    match (app.usernames.locked(username).await, app.ips.locked(Some(ip)).await) {
+    match (app.usernames.locked(username).await, app.ips.locked(ip).await) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     }
@@ -197,7 +197,7 @@ async fn rejected(
         Some(u) => app.usernames.record_failure(u).await,
         None => false,
     };
-    if app.ips.record_failure(Some(ip)).await || by_user {
+    if app.ips.record_failure(ip).await || by_user {
         tracing::warn!(
             surface = source.as_str(),
             user = username.unwrap_or("-"),

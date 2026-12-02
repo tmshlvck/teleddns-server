@@ -4,7 +4,7 @@
 //! that renders it is [`super::panel`].
 
 use relativelylight::auth::{self, Auth, GroupReadWrite};
-use relativelylight::crud::{Crud, Engine, MetaModel, WriteTransform};
+use relativelylight::crud::{Crud, Engine, MetaModel};
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
@@ -22,17 +22,6 @@ impl relativelylight::observe::WriteObserver for Observers {
     }
 }
 
-/// Canonicalize a name as it is written: DNS is case-insensitive but our lookups are exact string
-/// matches, so a label or origin typed `WWW` here would never meet the lower-cased `www` a DDNS or API
-/// request resolves to (`dns::normalize_label`). Applied to every record label, every zone origin, and
-/// the label on a record grant.
-fn lowercase() -> WriteTransform {
-    Box::new(|v| match v.as_str() {
-        Some(s) => serde_json::Value::String(crate::dns::normalize_label(s)),
-        None => v,
-    })
-}
-
 /// Shared per-RR field metadata: the common Name / TTL / Zone columns every record type carries.
 /// `default_ttl` pre-fills the TTL field on the create form (`config.default_ttl` — the same value
 /// the native API applies when a caller omits it).
@@ -45,7 +34,10 @@ fn rr_common<E: sea_orm::EntityTrait + sea_orm::EntityName>(mm: &mut MetaModel<E
             .into(),
     );
     mm.field("label").validate_str(crate::dns::check::record_label);
-    mm.field("label").on_write = Some(lowercase());
+    // Canonicalize names as they are written (here, the zone origin and the grant's label): DNS is
+    // case-insensitive but our lookups are exact matches, so `WWW` typed here would never meet the
+    // `www` a DDNS or API request resolves to.
+    mm.field("label").on_write_str(crate::dns::normalize_label);
     mm.field("ttl").label = Some("TTL (seconds)".into());
     mm.field("ttl").description = Some(
         "How long resolvers may cache this record, e.g. 3600 (=1h); use 300 (=5m) for records that \
@@ -65,15 +57,16 @@ fn rr_common<E: sea_orm::EntityTrait + sea_orm::EntityName>(mm: &mut MetaModel<E
 }
 
 /// Build the CRUD engine over every managed entity, all gated Superadmin-only. `audit` is registered
-/// as the write observer so admin-UI edits are recorded.
-pub fn build_engine(
+/// as the write observer so admin-UI edits are recorded. Fails if a row label's SQL does not run
+/// (`Crud::check`), so a broken `label_sql` stops the startup instead of the first page reading it.
+pub async fn build_engine(
     db: DatabaseConnection,
     auth: &Auth,
     audit: Arc<crate::audit::Audit>,
     default_ttl: u32,
     // Template names an operator allows zones to be assigned to; empty = unrestricted.
     knot_templates: &[String],
-) -> Engine {
+) -> Result<Engine, relativelylight::crud::Error> {
     let gate = Arc::new(GroupReadWrite::new(auth, [crate::app::ADMIN_GROUP]));
     // Every link the UI renders is query-only and relative, so the engine never learns where the
     // console is served from.
@@ -136,7 +129,7 @@ pub fn build_engine(
     z.field("minimum").default = Some(serde_json::json!(3600));
     z.field("ttl").default = Some(serde_json::json!(default_ttl));
     z.field("origin").validate_str(crate::dns::check::zone_origin);
-    z.field("origin").on_write = Some(lowercase());
+    z.field("origin").on_write_str(crate::dns::normalize_label);
     z.field("mname").validate_str(crate::dns::check::target_name);
     z.field("rname").validate_str(crate::dns::check::target_name);
     z.field("serial").validate_int(crate::dns::check::serial);
@@ -257,7 +250,7 @@ pub fn build_engine(
             .into(),
     );
     rrr.field("label").validate_str(check::record_label);
-    rrr.field("label").on_write = Some(lowercase());
+    rrr.field("label").on_write_str(crate::dns::normalize_label);
     crud.register(rrr, gate.clone());
 
     // Accounts, groups and the lockout counters come configured from the library: secrets hidden,
@@ -285,12 +278,11 @@ pub fn build_engine(
     let mut ul = auth::lockout::username_meta_model();
     ul.field("username").description =
         Some("The submitted account name (lower-cased). Unknown names are counted too.".into());
-    ul.row_label = Box::new(|row| row["username"].as_str().unwrap_or_default().to_string());
     crud.register(ul, gate.clone());
     let mut il = auth::lockout::ip_meta_model();
     il.field("ip").description =
         Some("Source address as resolved for the request (honours trust_proxy).".into());
-    il.row_label = Box::new(|row| row["ip"].as_str().unwrap_or_default().to_string());
+    il.label_column("ip");
     crud.register(il, gate.clone());
 
     // Audit log: read-only view (rows are written by the audit sink, never the CRUD API).
@@ -300,16 +292,10 @@ pub fn build_engine(
         a.field(f).read_only = true;
     }
     a.field("ts").datetime();
-    a.row_label = Box::new(|row| {
-        format!(
-            "{} {} {}",
-            row["ts"].as_i64().unwrap_or(0),
-            row["operation"].as_str().unwrap_or(""),
-            row["target"].as_str().unwrap_or("")
-        )
-    });
+    a.label_sql("{self}.ts || ' ' || {self}.operation || ' ' || {self}.target");
     crud.register(a, gate.clone());
 
+    crud.check().await?;
     let mut engine = crud.into_engine();
     // Two sinks behind one hook: `audit` records what changed, `DeleteSync` keeps DNS in step with
     // console deletes (which fire no SeaORM hook — see `sync::DeleteSync`). The engine takes one
@@ -319,6 +305,6 @@ pub fn build_engine(
     // CSRF token (`auth.csrf()` shares one token cookie with the login/profile forms). The library
     // renders the hidden `_csrf` input itself and `Admin::submit` refuses a body without it.
     engine.csrf(auth.csrf());
-    engine
+    Ok(engine)
 }
 

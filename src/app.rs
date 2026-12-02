@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// The group whose members hold the **Superadmin** role (global authority). **One name for all of
 /// it**: the library's
-/// `Auth::admin_group` (which drives the profile-manager default), the console's `GroupReadWrite` gate
+/// `Auth::profile_managers` (who may reset another account's credentials), the console's `GroupReadWrite` gate
 /// (`web::entities`), the Superadmin decision in `authz::user_groups`, the first-start seed, and `admin
 /// reset-password --break-glass`. If those ever disagree, an "admin" ends up outside the group the gate
 /// checks — able to log in, able to administer nothing. Not configurable on purpose: it is baked into
@@ -80,15 +80,6 @@ pub async fn serve(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let audit: Arc<crate::audit::Audit> = Arc::new(crate::audit::Audit::new(db.clone(), SESSION_COOKIE));
     seed_admin(&db, &audit).await?;
     crate::audit::prune(&db, cfg.audit_retention_days, &audit).await; // drop rows past the retention window
-    // Hygiene for rows written before an empty admin-form input on a nullable column meant NULL: a
-    // blank `sso_provider` used to read as "this is an SSO account" (no password login) and a blank
-    // `totp_secret` as "2FA on" (demanding a code no authenticator can produce). relativelylight's
-    // readers now tolerate both, this makes the column consistent. Cheap and idempotent.
-    match auth::normalize_blank_user_columns(&db).await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(rows = n, "normalized blank sso_provider/totp columns to NULL"),
-        Err(e) => tracing::warn!(error = %e, "could not normalize blank auth_user columns"),
-    }
 
     let secure = cfg.public_url.starts_with("https://");
     // SSO login buttons for the login page (empty when no providers are configured).
@@ -106,9 +97,9 @@ pub async fn serve(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         // Never locked out (empty by default): the office range, a monitoring probe, the NAT a fleet
         // shares — a locked address turns away the valid callers behind it too.
         .whitelist(relativelylight::net::parse_nets(&cfg.ip_lockout_whitelist));
-    let auth = Auth::new(db.clone(), lockout.clone())
+    let auth = Auth::new(db.clone(), lockout)
         .secure_cookies(secure)
-        .admin_group(ADMIN_GROUP)
+        .profile_managers([ADMIN_GROUP])
         .cookie_name(SESSION_COOKIE)
         .csrf_cookie_name(CSRF_COOKIE)
         .totp_issuer("teleddns")
@@ -146,7 +137,8 @@ pub async fn serve(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         audit.clone(),
         cfg.default_ttl,
         &cfg.knot_templates,
-    ));
+    )
+    .await?);
     // An operator running knot with one template is fine; one who has added a second (a signing
     // policy, say) and not listed it here has zones the orphan sweep cannot recognise as ours.
     if cfg.backend == "knot" && cfg.knot_templates.is_empty() {
@@ -168,10 +160,10 @@ pub async fn serve(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let usernames = auth.username_lockout();
     let ips = auth.ip_lockout();
     tracing::info!(
-        username_after = lockout.username_after,
-        username_duration = lockout.username_duration_secs,
-        ip_after = lockout.ip_after,
-        ip_duration = lockout.ip_duration_secs,
+        username_after = cfg.username_lockout_after,
+        username_duration = cfg.username_lockout_duration.as_secs(),
+        ip_after = cfg.ip_lockout_after,
+        ip_duration = cfg.ip_lockout_duration.as_secs(),
         trust_proxy = cfg.trust_proxy,
         "credential lockout"
     );

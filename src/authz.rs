@@ -67,8 +67,8 @@ pub async fn rr_manager<C: ConnectionTrait>(
 }
 
 /// Resolve a user's group ids + names and Superadmin flag in one place. The flag is membership of
-/// [`crate::app::ADMIN_GROUP`]: the group is named `admin` (it is relativelylight's
-/// `Auth::admin_group` too, which gates the console), and the *role* it confers is Superadmin.
+/// [`crate::app::ADMIN_GROUP`]: the group is named `admin` (it is also the
+/// console's gate and relativelylight's `Auth::profile_managers`), and the *role* it confers is Superadmin.
 pub async fn user_groups<C: ConnectionTrait>(
     db: &C,
     user_id: i32,

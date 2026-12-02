@@ -2,7 +2,7 @@
 name = "teleddns-server"
 version = "0.4.6"
 edition = "2021"
-rust-version = "1.89"   # relativelylight 0.5 (webauthn-rs 0.6) declares the same
+rust-version = "1.89"   # relativelylight 0.6 (webauthn-rs 0.6) declares the same
 license = "GPL-3.0-or-later"
 description = "Co-located DNS management + Dynamic DNS server for a Knot DNS master"
 default-run = "teleddns-server"
@@ -12,13 +12,13 @@ name = "teleddns-server"
 path = "src/main.rs"
 
 [dependencies]
-# relativelylight from crates.io. `0.5` is one compatible range for a `0.x` crate, so a patch release is
+# relativelylight from crates.io. `0.6` is one compatible range for a `0.x` crate, so a patch release is
 # picked up and a behaviour break (which bumps the minor) is not; `Cargo.lock` pins the exact version
-# either way. Since 0.5 only `sso`, `passkeys` and `files` are features — the engine, the admin UI, CSV,
+# either way. Only `sso`, `passkeys` and `files` are features — the engine, the admin UI, CSV,
 # timezones, `auth`, CSRF and the validators (base64 for the DNSKEY field among them) are always
 # compiled. SeaORM 2.0: our entities and connection go straight into the library, so `sea-orm` below
 # must be the same major — one SeaORM in the build, not two.
-relativelylight = { version = "0.5", features = ["sso"] }
+relativelylight = { version = "0.6", features = ["sso"] }
 
 sea-orm = { version = "2.0", features = ["macros", "with-json", "sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
 sea-orm-migration = { version = "2.0", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }

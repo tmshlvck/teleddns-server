@@ -12,9 +12,8 @@
 //! here and another there. Extraction is strict: without the layer these answer `500` naming it, rather
 //! than admitting a request whose source they could not establish.
 //!
-//! `relativelylight::net` still owns the address *vocabulary* — `parse_nets` / `in_nets` (CIDR rules
-//! matching across both families and the mapped form) — which is what the two lists below are built
-//! from.
+//! The two lists are built by `relativelylight::net::parse_nets`, which folds a rule written in
+//! IPv4-mapped form to IPv4, so a plain `contains` against the canonical `RealIp` is the whole match.
 //!
 //! The access log is ours because **relativelylight ships none** — the crate writes nothing to stdout
 //! or stderr, deliberately, and leaves the request log to the app (its `examples/access_log` is the
@@ -29,7 +28,13 @@ use axum::http::{header, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use relativelylight::middleware::RealIp;
-use relativelylight::net::in_nets;
+use std::net::IpAddr;
+
+/// Whether `ip` falls in any of `nets`. No canonicalization here: `RealIp` is already canonical, and
+/// `relativelylight::net::parse_nets` folds a rule written in IPv4-mapped form to IPv4.
+fn in_nets(nets: &[ipnet::IpNet], ip: IpAddr) -> bool {
+    nets.iter().any(|n| n.contains(&ip))
+}
 
 pub async fn access_log(
     RealIp(ip): RealIp,
