@@ -47,9 +47,6 @@ pub struct Principal {
     pub user_id: i32,
     pub username: String,
     pub group_ids: Vec<i32>,
-    /// Group names the caller belongs to (kept for audit/diagnostics; the role flag is `is_superadmin`).
-    #[allow(dead_code)]
-    pub group_names: Vec<String>,
     /// Membership of the `admin` group — the Superadmin role (see `authz`).
     pub is_superadmin: bool,
     pub source: Source,
@@ -81,8 +78,8 @@ impl Principal {
         source: Source,
         key_id: Option<i32>,
     ) -> Result<Principal, DbErr> {
-        let (group_ids, group_names, is_superadmin) = crate::authz::user_groups(db, user_id).await?;
-        Ok(Principal { user_id, username, group_ids, group_names, is_superadmin, source, key_id })
+        let (group_ids, is_superadmin) = crate::authz::user_groups(db, user_id).await?;
+        Ok(Principal { user_id, username, group_ids, is_superadmin, source, key_id })
     }
 }
 
@@ -148,14 +145,14 @@ pub async fn from_basic(
     {
         Ok(Some(u)) => u,
         Ok(None) => {
-            return Err(rejected(app, Source::Ddns, ip, Some(username), "no_such_user").await)
+            return Err(rejected(app, ip, username, "no_such_user").await)
         }
         Err(e) => {
             return Err(internal(app, Source::Ddns, &format!("could not check Basic credentials: {e}")))
         }
     };
     if !user.is_active {
-        return Err(rejected(app, Source::Ddns, ip, Some(username), "inactive").await);
+        return Err(rejected(app, ip, username, "inactive").await);
     }
     // A user with 2FA enrolled or an external (SSO) account may not use Basic — the password either
     // isn't the whole credential or isn't ours to check. A *blank* TOTP secret is no second factor
@@ -164,7 +161,7 @@ pub async fn from_basic(
         return Err(AuthError::BasicNotAllowed);
     }
     if !auth::verify_password(&user.password_hash, password) {
-        return Err(rejected(app, Source::Ddns, ip, Some(username), "bad_password").await);
+        return Err(rejected(app, ip, username, "bad_password").await);
     }
     let principal = Principal::of_user(&app.db, user.id, user.username, Source::Ddns, None)
         .await
@@ -184,28 +181,20 @@ async fn locked_for(app: &AppState, username: &str, ip: IpAddr) -> Option<i64> {
     }
 }
 
-/// Record a checked-and-rejected credential: count it, meter it, and warn once if that failure is what
-/// locked the account/source out. Returns the error to hand back.
-async fn rejected(
-    app: &AppState,
-    source: Source,
-    ip: IpAddr,
-    username: Option<&str>,
-    reason: &str,
-) -> AuthError {
-    let by_user = match username {
-        Some(u) => app.usernames.record_failure(u).await,
-        None => false,
-    };
+/// Record a rejected Basic credential (the one we check ourselves): count it against the account and
+/// the address, meter it, and warn once if that failure is what locked either out. Returns the error to
+/// hand back.
+async fn rejected(app: &AppState, ip: IpAddr, username: &str, reason: &str) -> AuthError {
+    let by_user = app.usernames.record_failure(username).await;
     if app.ips.record_failure(ip).await || by_user {
         tracing::warn!(
-            surface = source.as_str(),
-            user = username.unwrap_or("-"),
+            surface = Source::Ddns.as_str(),
+            user = username,
             src = %ip,
             "too many failed credential checks — locked out for now"
         );
     }
-    app.metrics.auth_failure(source.as_str(), reason);
+    app.metrics.auth_failure(Source::Ddns.as_str(), reason);
     AuthError::BadAuth
 }
 

@@ -56,12 +56,9 @@ pub async fn require_bearer(
 
 /// `429` with a `Retry-After`, for a credential refused because its source is locked out.
 fn too_many(retry: i64) -> Response {
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(axum::http::header::RETRY_AFTER, retry.to_string())],
-        Json(json!({ "error": "too many failed authentication attempts" })),
-    )
-        .into_response()
+    let mut r = err(StatusCode::TOO_MANY_REQUESTS, "too many failed authentication attempts");
+    r.headers_mut().insert(axum::http::header::RETRY_AFTER, retry.into());
+    r
 }
 
 /// A JSON error response `{ "error": msg }`.
@@ -75,7 +72,7 @@ pub fn map_api_error(e: record_view::ApiError) -> Response {
     match e {
         NotFound => err(StatusCode::NOT_FOUND, "not found"),
         BadType(t) => err(StatusCode::BAD_REQUEST, &format!("unknown record type: {t}")),
-        Validation(m) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": m }))).into_response(),
+        Validation(m) => err(StatusCode::UNPROCESSABLE_ENTITY, &m),
         Db(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")),
     }
 }

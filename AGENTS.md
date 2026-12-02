@@ -244,8 +244,8 @@ password + 2FA), then exercise `/api/...`.
   **is** its owner, a grant naming a deleted group or zone grants nothing, and a record without its
   zone is unreachable by every read path. In each case the rows also **blocked** the delete, which
   is the shape of the bug relativelylight 0.3.2 fixed in its own tables: the same `409`-with-no-way-
-  forward was in ours. Deleting a zone now means the same thing on both surfaces — it already did
-  in `api::zones::delete`, which deletes the records by hand, while the console simply could not.
+  forward was in ours. Deleting a zone means the same thing on both surfaces: the console and
+  `api::zones::delete` both delete the zone row and let the cascade take its records.
   **Adding a table that hangs off another? Give it `on_delete = "Cascade"` and say why, or say why
   not.** The default is `NO ACTION`, which reads as a decision and almost never is one.
 - **A cascade is invisible to the audit log, so a zone delete looks first.** Rows the *database*

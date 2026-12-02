@@ -5,28 +5,20 @@
 use super::{authenticate, cf_err, ok, ok_list};
 use crate::app::AppState;
 use crate::api::record_view;
-use crate::api::zones::zone_allowed;
-use crate::authz;
+use crate::api::zones::{load_zone, record_allowed, zone_allowed};
 use crate::dns;
 use crate::model::zone;
-use crate::principal::Principal;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use relativelylight::middleware::RealIp;
-use sea_orm::EntityTrait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const SUPPORTED: &[&str] = &["A", "AAAA", "CNAME", "TXT", "NS", "MX"];
 
 async fn zone_or_err(app: &AppState, id: i32) -> Result<zone::Model, Response> {
-    zone::Entity::find_by_id(id)
-        .one(&app.db)
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| cf_err(StatusCode::NOT_FOUND, 1003, "zone not found"))
+    load_zone(app, id).await.ok_or_else(|| cf_err(StatusCode::NOT_FOUND, 1003, "zone not found"))
 }
 
 /// GET /client/v4/zones/{id}/dns_records — list (CF shape), `?type`/`?name`/`?content` filters.
@@ -97,9 +89,7 @@ pub async fn get_one(
         Ok(v) => v,
         Err(e) => return map_err(e),
     };
-    let label = view["name"].as_str().unwrap_or("@");
-    let typ = view["type"].as_str().unwrap_or("");
-    if !read_ok(&app, &who, zid, typ, label).await {
+    if !record_allowed(&app, &who, zid, &view).await {
         return cf_err(StatusCode::FORBIDDEN, 1002, "insufficient access");
     }
     ok(cf_record(&view, &zone))
@@ -128,7 +118,7 @@ pub async fn create(
         Ok(n) => n,
         Err(m) => return cf_err(StatusCode::BAD_REQUEST, 1004, &m),
     };
-    match record_view::create_record(&app.db, zid, ttl_of(&body, &app), &native).await {
+    match record_view::create_record(&app.db, zid, app.cfg.default_ttl as i32, &native).await {
         Ok(v) => {
             tracing::info!(actor = %who.username, source = "cfapi", zone = %zone.origin, "cf record created");
             let target = format!("rr/{}", v.get("id").and_then(|x| x.as_str()).unwrap_or(""));
@@ -167,21 +157,19 @@ pub async fn update(
         Ok(z) => z,
         Err(r) => return r,
     };
-    // Existing record → check level on its label.
+    // The record's current label decides the RR Manager check.
     let existing = match record_view::get_record(&app.db, zid, &rid).await {
         Ok(v) => v,
         Err(e) => return map_err(e),
     };
-    let typ = existing["type"].as_str().unwrap_or("");
-    let label = existing["name"].as_str().unwrap_or("@");
-    if !write_ok(&app, &who, zid, typ, label).await {
+    if !record_allowed(&app, &who, zid, &existing).await {
         return cf_err(StatusCode::FORBIDDEN, 1002, "insufficient access");
     }
     let native = match cf_to_native(&body, &zone) {
         Ok(n) => n,
         Err(m) => return cf_err(StatusCode::BAD_REQUEST, 1004, &m),
     };
-    match record_view::update_record(&app.db, zid, &rid, ttl_of(&body, &app), &native).await {
+    match record_view::update_record(&app.db, zid, &rid, app.cfg.default_ttl as i32, &native).await {
         Ok(v) => {
             app.audit
                 .record("cfapi", "update", format!("rr/{rid}"), &who, cf_auth_type(&headers),
@@ -204,8 +192,8 @@ pub async fn delete(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if zone_or_err(&app, zid).await.is_err() {
-        return cf_err(StatusCode::NOT_FOUND, 1003, "zone not found");
+    if let Err(r) = zone_or_err(&app, zid).await {
+        return r;
     }
     if !zone_allowed(&app, &who, zid).await {
         return cf_err(StatusCode::FORBIDDEN, 1002, "deleting a record requires Zone Manager on the zone");
@@ -271,6 +259,7 @@ fn cf_to_native(body: &Value, zone: &zone::Model) -> Result<Value, String> {
     let label = dns::label_in_zone(name, &zone.origin);
     let content = body.get("content").and_then(|v| v.as_str()).ok_or("content is required")?;
     let mut native = json!({ "type": typ, "name": label, "value": content });
+    // CF's `ttl: 1` means "automatic": leave it out, so the write path applies `default_ttl`.
     if let Some(ttl) = body.get("ttl").and_then(|v| v.as_i64()) {
         if ttl > 1 {
             native["ttl"] = json!(ttl);
@@ -283,14 +272,6 @@ fn cf_to_native(body: &Value, zone: &zone::Model) -> Result<Value, String> {
     Ok(native)
 }
 
-/// Effective TTL for a CF write (`1` = automatic → default_ttl).
-fn ttl_of(body: &Value, app: &AppState) -> i32 {
-    match body.get("ttl").and_then(|v| v.as_i64()) {
-        Some(t) if t > 1 => t as i32,
-        _ => app.cfg.default_ttl as i32,
-    }
-}
-
 fn map_err(e: record_view::ApiError) -> Response {
     use record_view::ApiError::*;
     match e {
@@ -299,18 +280,4 @@ fn map_err(e: record_view::ApiError) -> Response {
         Validation(m) => cf_err(StatusCode::BAD_REQUEST, 1004, &m),
         Db(e) => cf_err(StatusCode::INTERNAL_SERVER_ERROR, 1001, &format!("db: {e}")),
     }
-}
-
-async fn read_ok(app: &AppState, who: &Principal, zid: i32, typ: &str, label: &str) -> bool {
-    if record_view::is_addr_type(typ) {
-        authz::rr_manager(&app.db, &who.group_ids, who.is_superadmin, zid, label)
-            .await
-            .unwrap_or(false)
-    } else {
-        zone_allowed(app, who, zid).await
-    }
-}
-
-async fn write_ok(app: &AppState, who: &Principal, zid: i32, typ: &str, label: &str) -> bool {
-    read_ok(app, who, zid, typ, label).await
 }

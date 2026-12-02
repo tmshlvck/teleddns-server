@@ -73,15 +73,9 @@ fn split_id(rrid: &str) -> Option<(String, i32)> {
     Some((p.to_string(), id))
 }
 
-/// Whether A/AAAA (the DDNS-touchable set); used by the handler to pick the required level.
+/// Whether A/AAAA (the DDNS-touchable set) — the types an RR Manager may read and update.
 pub fn is_addr_type(t: &str) -> bool {
     matches!(t.to_ascii_uppercase().as_str(), "A" | "AAAA")
-}
-
-/// The type tag of an opaque id (for the level check on get/update/delete).
-pub fn type_of_id(rrid: &str) -> Option<&'static str> {
-    let (p, _) = split_id(rrid)?;
-    prefix_to_type(&p)
 }
 
 /// Convert a serialized row into the unified view (`label`→`name`, prefixed id, `type` added).
@@ -468,7 +462,6 @@ mod tests {
         assert_eq!(split_id("mx-7"), Some(("mx".into(), 7)));
         assert_eq!(type_to_prefix("MX"), Some("mx"));
         assert_eq!(prefix_to_type("mx"), Some("MX"));
-        assert_eq!(type_of_id("aaaa-3"), Some("AAAA"));
     }
 
     #[test]

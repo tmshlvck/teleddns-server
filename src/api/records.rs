@@ -4,29 +4,16 @@
 //! `?name` filters + `X-Total-Count`; POST honors Idempotency-Key.
 
 use super::record_view;
-use super::zones::zone_allowed;
+use super::zones::{load_zone, record_allowed, zone_allowed};
 use super::{err, map_api_error, require_bearer, Page};
 use crate::app::AppState;
-use crate::authz;
-use crate::model::zone;
-use crate::principal::Principal;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use relativelylight::middleware::RealIp;
-use sea_orm::EntityTrait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-async fn zone_or_404(app: &AppState, id: i32) -> Result<zone::Model, Response> {
-    zone::Entity::find_by_id(id)
-        .one(&app.db)
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "zone not found"))
-}
 
 /// GET /api/zones/{id}/rr — list (Zone Manager), paginated, `?type`/`?name` filters, `X-Total-Count`.
 pub async fn list(
@@ -40,8 +27,8 @@ pub async fn list(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Err(r) = zone_or_404(&app, id).await {
-        return r;
+    if load_zone(&app, id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "zone not found");
     }
     if !zone_allowed(&app, &who, id).await {
         return err(StatusCode::FORBIDDEN, "insufficient access");
@@ -71,16 +58,14 @@ pub async fn get_one(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Err(r) = zone_or_404(&app, id).await {
-        return r;
+    if load_zone(&app, id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "zone not found");
     }
     let view = match record_view::get_record(&app.db, id, &rrid).await {
         Ok(v) => v,
         Err(e) => return map_api_error(e),
     };
-    let typ = record_view::type_of_id(&rrid).unwrap_or("");
-    let label = view.get("name").and_then(|n| n.as_str()).unwrap_or("@");
-    if !read_allowed(&app, &who, id, typ, label).await {
+    if !record_allowed(&app, &who, id, &view).await {
         return err(StatusCode::FORBIDDEN, "insufficient access");
     }
     Json(view).into_response()
@@ -98,19 +83,15 @@ pub async fn create(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Err(r) = zone_or_404(&app, id).await {
-        return r;
+    if load_zone(&app, id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "zone not found");
     }
     // Creating any type needs the whole zone.
     if !zone_allowed(&app, &who, id).await {
         return err(StatusCode::FORBIDDEN, "creating a record requires Zone Manager on the zone");
     }
-    match super::idempotency::begin(&app, &who, &headers, &body).await {
-        super::idempotency::Outcome::Replay(s) => return s.to_response(),
-        super::idempotency::Outcome::Conflict => {
-            return err(StatusCode::UNPROCESSABLE_ENTITY, "Idempotency-Key reused with a different body")
-        }
-        super::idempotency::Outcome::Proceed => {}
+    if let Err(r) = super::idempotency::begin(&app, &who, &headers, &body).await {
+        return r;
     }
     let view = match record_view::create_record(&app.db, id, app.cfg.default_ttl as i32, &body).await {
         Ok(v) => v,
@@ -139,17 +120,15 @@ pub async fn update(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Err(r) = zone_or_404(&app, id).await {
-        return r;
+    if load_zone(&app, id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "zone not found");
     }
-    // Determine the record's current label for the RR Manager check.
+    // The record's current label decides the RR Manager check.
     let existing = match record_view::get_record(&app.db, id, &rrid).await {
         Ok(v) => v,
         Err(e) => return map_api_error(e),
     };
-    let typ = record_view::type_of_id(&rrid).unwrap_or("");
-    let label = existing.get("name").and_then(|n| n.as_str()).unwrap_or("@");
-    if !write_allowed(&app, &who, id, typ, label).await {
+    if !record_allowed(&app, &who, id, &existing).await {
         return err(StatusCode::FORBIDDEN, "insufficient access");
     }
     let view = match record_view::update_record(&app.db, id, &rrid, app.cfg.default_ttl as i32, &body).await {
@@ -174,8 +153,8 @@ pub async fn delete(
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Err(r) = zone_or_404(&app, id).await {
-        return r;
+    if load_zone(&app, id).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "zone not found");
     }
     if !zone_allowed(&app, &who, id).await {
         return err(StatusCode::FORBIDDEN, "deleting a record requires Zone Manager on the zone");
@@ -192,18 +171,3 @@ pub async fn delete(
     }
 }
 
-/// Read gate: an A/AAAA record needs RR Manager on its label; any other type needs Zone Manager.
-async fn read_allowed(app: &AppState, who: &Principal, zone_id: i32, typ: &str, label: &str) -> bool {
-    if record_view::is_addr_type(typ) {
-        authz::rr_manager(&app.db, &who.group_ids, who.is_superadmin, zone_id, label)
-            .await
-            .unwrap_or(false)
-    } else {
-        zone_allowed(app, who, zone_id).await
-    }
-}
-
-/// Update gate: same shape as read (A/AAAA → RR Manager, else Zone Manager).
-async fn write_allowed(app: &AppState, who: &Principal, zone_id: i32, typ: &str, label: &str) -> bool {
-    read_allowed(app, who, zone_id, typ, label).await
-}

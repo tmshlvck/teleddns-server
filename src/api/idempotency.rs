@@ -29,16 +29,6 @@ impl Stored {
     }
 }
 
-/// The result of checking a key before doing the work.
-pub enum Outcome {
-    /// No key present, or a fresh key — proceed and then call `finish`.
-    Proceed,
-    /// The same key + body was seen — replay this response.
-    Replay(Stored),
-    /// The key was reused with a different body.
-    Conflict,
-}
-
 fn key_of(headers: &HeaderMap) -> Option<String> {
     headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()).map(|s| s.to_string())
 }
@@ -49,24 +39,29 @@ fn body_hash(body: &Value) -> String {
     hex::encode(h.finalize())
 }
 
-/// Look up a key before doing the work.
-pub async fn begin(app: &AppState, who: &Principal, headers: &HeaderMap, body: &Value) -> Outcome {
+/// Look up a key before doing the work. `Ok` = no key, a fresh or an expired one: do the work, then
+/// call [`finish`]. `Err` is the response to return instead: the replay of the same key + body, or a
+/// `422` for the key reused with a different body.
+pub async fn begin(app: &AppState, who: &Principal, headers: &HeaderMap, body: &Value) -> Result<(), Response> {
     let Some(key) = key_of(headers) else {
-        return Outcome::Proceed;
+        return Ok(());
     };
     let scoped = format!("{}:{}", who.user_id, key);
     match idempotency::Entity::find_by_id(scoped).one(&app.db).await {
         Ok(Some(row)) => {
             if now() - row.created_at > TTL_SECS {
-                return Outcome::Proceed; // expired; a fresh use overwrites in `finish`
+                return Ok(()); // expired; a fresh use overwrites in `finish`
             }
             if row.request_hash != body_hash(body) {
-                return Outcome::Conflict;
+                return Err(super::err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Idempotency-Key reused with a different body",
+                ));
             }
             let body: Value = serde_json::from_str(&row.response_body).unwrap_or(Value::Null);
-            Outcome::Replay(Stored { status: row.status as u16, body })
+            Err(Stored { status: row.status as u16, body }.to_response())
         }
-        _ => Outcome::Proceed,
+        _ => Ok(()),
     }
 }
 

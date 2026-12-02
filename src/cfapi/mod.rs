@@ -49,17 +49,11 @@ pub async fn authenticate(
     };
     match principal::from_token(app, ip, token, Source::Cfapi).await {
         Ok(p) => Ok(p),
-        Err(principal::AuthError::Locked(retry)) => Err((
-            StatusCode::TOO_MANY_REQUESTS,
-            [(axum::http::header::RETRY_AFTER, retry.to_string())],
-            Json(json!({
-                "success": false,
-                "errors": [{ "code": 10000, "message": "too many failed authentication attempts" }],
-                "messages": [],
-                "result": null,
-            })),
-        )
-            .into_response()),
+        Err(principal::AuthError::Locked(retry)) => {
+            let mut r = cf_err(StatusCode::TOO_MANY_REQUESTS, 10000, "too many failed authentication attempts");
+            r.headers_mut().insert(axum::http::header::RETRY_AFTER, retry.into());
+            Err(r)
+        }
         Err(principal::AuthError::Internal) => {
             Err(cf_err(StatusCode::INTERNAL_SERVER_ERROR, 1001, "auth error"))
         }
@@ -67,32 +61,21 @@ pub async fn authenticate(
     }
 }
 
-/// A CF success envelope wrapping `result`.
-pub fn ok(result: Value) -> Response {
-    Json(json!({
-        "success": true,
-        "errors": [],
-        "messages": [],
-        "result": result,
-    }))
-    .into_response()
+/// The CF success envelope wrapping `result`.
+fn success(result: Value) -> Value {
+    json!({ "success": true, "errors": [], "messages": [], "result": result })
 }
 
-/// A CF success envelope with `result_info` (for lists).
+/// A CF success response wrapping `result`.
+pub fn ok(result: Value) -> Response {
+    Json(success(result)).into_response()
+}
+
+/// A CF success response with `result_info` (for lists).
 pub fn ok_list(result: Value, count: usize, page: u64, per_page: u64, total: usize) -> Response {
-    Json(json!({
-        "success": true,
-        "errors": [],
-        "messages": [],
-        "result": result,
-        "result_info": {
-            "page": page,
-            "per_page": per_page,
-            "count": count,
-            "total_count": total,
-        },
-    }))
-    .into_response()
+    let mut body = success(result);
+    body["result_info"] = json!({ "page": page, "per_page": per_page, "count": count, "total_count": total });
+    Json(body).into_response()
 }
 
 /// A CF error envelope.

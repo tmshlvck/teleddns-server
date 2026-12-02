@@ -6,7 +6,7 @@ use super::{err, require_bearer, Page};
 use crate::app::AppState;
 use crate::authz;
 use crate::dns;
-use crate::model::{now, rr, zone};
+use crate::model::{rr, zone};
 use crate::principal::Principal;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -96,13 +96,8 @@ pub async fn create(
     if !who.is_superadmin {
         return err(StatusCode::FORBIDDEN, "creating a zone requires Superadmin");
     }
-    // Idempotency.
-    let idem = super::idempotency::begin(&app, &who, &headers, &body).await;
-    if let super::idempotency::Outcome::Replay(resp) = &idem {
-        return resp.to_response();
-    }
-    if let super::idempotency::Outcome::Conflict = idem {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, "Idempotency-Key reused with a different body");
+    if let Err(r) = super::idempotency::begin(&app, &who, &headers, &body).await {
+        return r;
     }
 
     let origin = match body.get("origin").and_then(|v| v.as_str()) {
@@ -245,13 +240,10 @@ pub async fn delete(
     // only "zone/7 deleted" cannot be used to reconstruct what was in it, which is the one thing
     // someone comes to the audit log for. See `audit::snapshot_zone_records`.
     let records = crate::audit::snapshot_zone_records(&app.db, &[id]).await;
-    // Delete all RRs of the zone across types, then the zone, then enqueue a removal. The schema
-    // cascades too (migration `m0009`), so this is belt and braces — but it is also what gives each
-    // record its own audit row below, which a cascade cannot.
-    if let Err(e) = delete_all_rrs(&app, id).await {
+    // The records go with the zone: every `rr_*.zone_id` cascades (`m0009`), as on the console.
+    if let Err(e) = zone::Entity::delete_by_id(id).exec(&app.db).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}"));
     }
-    let _ = zone::Entity::delete_by_id(id).exec(&app.db).await;
     let _ = crate::sync::enqueue_remove(&app.db, &z.origin).await;
     tracing::info!(actor = %who.username, source = "api", origin = %z.origin, "zone deleted");
     let view = zone_view(&z);
@@ -311,7 +303,8 @@ fn zone_view(z: &zone::Model) -> Value {
     })
 }
 
-async fn load_zone(app: &AppState, id: i32) -> Option<zone::Model> {
+/// The zone `id`, if it exists (a read error counts as absent).
+pub async fn load_zone(app: &AppState, id: i32) -> Option<zone::Model> {
     zone::Entity::find_by_id(id).one(&app.db).await.ok().flatten()
 }
 
@@ -350,26 +343,17 @@ pub async fn zone_allowed(app: &AppState, who: &Principal, zone_id: i32) -> bool
     authz::zone_manager(&app.db, &who.group_ids, who.is_superadmin, zone_id).await.unwrap_or(false)
 }
 
-async fn delete_all_rrs(app: &AppState, zone_id: i32) -> Result<(), sea_orm::DbErr> {
-    macro_rules! d {
-        ($ent:path, $col:path) => {
-            <$ent>::delete_many().filter($col.eq(zone_id)).exec(&app.db).await?;
-        };
+/// Whether the caller may read or update one existing record (native API and CF facade alike): an
+/// A/AAAA needs RR Manager on its label, any other type Zone Manager. Creating and deleting always
+/// need [`zone_allowed`].
+pub async fn record_allowed(app: &AppState, who: &Principal, zone_id: i32, record: &serde_json::Value) -> bool {
+    let typ = record["type"].as_str().unwrap_or("");
+    let label = record["name"].as_str().unwrap_or("@");
+    if super::record_view::is_addr_type(typ) {
+        authz::rr_manager(&app.db, &who.group_ids, who.is_superadmin, zone_id, label)
+            .await
+            .unwrap_or(false)
+    } else {
+        zone_allowed(app, who, zone_id).await
     }
-    d!(rr::a::Entity, rr::a::Column::ZoneId);
-    d!(rr::aaaa::Entity, rr::aaaa::Column::ZoneId);
-    d!(rr::ns::Entity, rr::ns::Column::ZoneId);
-    d!(rr::ptr::Entity, rr::ptr::Column::ZoneId);
-    d!(rr::cname::Entity, rr::cname::Column::ZoneId);
-    d!(rr::txt::Entity, rr::txt::Column::ZoneId);
-    d!(rr::mx::Entity, rr::mx::Column::ZoneId);
-    d!(rr::srv::Entity, rr::srv::Column::ZoneId);
-    d!(rr::caa::Entity, rr::caa::Column::ZoneId);
-    d!(rr::sshfp::Entity, rr::sshfp::Column::ZoneId);
-    d!(rr::tlsa::Entity, rr::tlsa::Column::ZoneId);
-    d!(rr::dnskey::Entity, rr::dnskey::Column::ZoneId);
-    d!(rr::ds::Entity, rr::ds::Column::ZoneId);
-    d!(rr::naptr::Entity, rr::naptr::Column::ZoneId);
-    let _ = now();
-    Ok(())
 }

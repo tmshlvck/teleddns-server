@@ -66,13 +66,13 @@ pub async fn rr_manager<C: ConnectionTrait>(
         .is_some())
 }
 
-/// Resolve a user's group ids + names and Superadmin flag in one place. The flag is membership of
+/// Resolve a user's group ids and Superadmin flag in one place. The flag is membership of
 /// [`crate::app::ADMIN_GROUP`]: the group is named `admin` (it is also the
 /// console's gate and relativelylight's `Auth::profile_managers`), and the *role* it confers is Superadmin.
 pub async fn user_groups<C: ConnectionTrait>(
     db: &C,
     user_id: i32,
-) -> Result<(Vec<i32>, Vec<String>, bool), DbErr> {
+) -> Result<(Vec<i32>, bool), DbErr> {
     use relativelylight::auth::user_group;
     let ids: Vec<i32> = user_group::Entity::find()
         .filter(user_group::Column::UserId.eq(user_id))
@@ -82,15 +82,13 @@ pub async fn user_groups<C: ConnectionTrait>(
         .map(|r| r.group_id)
         .collect();
     if ids.is_empty() {
-        return Ok((ids, vec![], false));
+        return Ok((ids, false));
     }
-    let names: Vec<String> = group::Entity::find()
+    let is_superadmin = group::Entity::find()
         .filter(group::Column::Id.is_in(ids.clone()))
-        .all(db)
+        .filter(group::Column::Name.eq(crate::app::ADMIN_GROUP))
+        .one(db)
         .await?
-        .into_iter()
-        .map(|g| g.name)
-        .collect();
-    let is_superadmin = names.iter().any(|n| n == crate::app::ADMIN_GROUP);
-    Ok((ids, names, is_superadmin))
+        .is_some();
+    Ok((ids, is_superadmin))
 }

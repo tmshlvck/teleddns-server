@@ -60,18 +60,13 @@ impl Outcome {
             Outcome::Error => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
+    /// The response line: the metric label, except where dyndns2's keyword is not a usable label.
     fn body(&self) -> String {
         match self {
-            Outcome::Good(ip) => format!("good {ip}"),
-            Outcome::Nochg(ip) => format!("nochg {ip}"),
-            Outcome::NotFqdn => "notfqdn".into(),
-            Outcome::BadAuth => "badauth".into(),
+            Outcome::Good(ip) | Outcome::Nochg(ip) => format!("{} {ip}", self.label()),
             Outcome::NotYours => "!yours".into(),
-            Outcome::NoHost => "nohost".into(),
-            Outcome::NumHost => "numhost".into(),
-            Outcome::Abuse => "abuse".into(),
-            Outcome::BadAgent => "badagent".into(),
             Outcome::Error => "911".into(),
+            o => o.label().into(),
         }
     }
     /// Metric result label.
@@ -132,21 +127,21 @@ pub async fn update(
     // --- authenticate ---
     let principal = match authenticate(&app, &headers, ip).await {
         Ok(p) => p,
-        Err(o) => return finish(&app, &[o], "-", &ua),
+        Err(o) => return finish(&app, &[o]),
     };
 
     // --- parse the hostname list (dyndns2: comma-separated, up to MAX_HOSTNAMES names) ---
     let hostnames: Vec<&str> = csv(&params, "hostname");
     if hostnames.is_empty() {
-        return finish(&app, &[Outcome::NotFqdn], &principal.username, &ua);
+        return finish(&app, &[Outcome::NotFqdn]);
     }
     if hostnames.len() > MAX_HOSTNAMES {
-        return finish(&app, &[Outcome::NumHost], &principal.username, &ua);
+        return finish(&app, &[Outcome::NumHost]);
     }
     // A syntactically invalid name is `notfqdn`, never `nohost`. One bad name fails the whole
     // request: the alternative — a per-host `notfqdn` line — would imply the name was looked up.
     if hostnames.iter().any(|h| dns::check::ddns_hostname(h).is_err()) {
-        return finish(&app, &[Outcome::NotFqdn], &principal.username, &ua);
+        return finish(&app, &[Outcome::NotFqdn]);
     }
 
     // --- parse the address set, shared by every listed hostname ---
@@ -160,7 +155,7 @@ pub async fn update(
             tracing::debug!(actor = %principal.username, src = %ip_s, "ddns: no address given, using the client address");
             Addrs::from_client_ip(ip)
         }
-        Err(o) => return finish(&app, &[o], &principal.username, &ua),
+        Err(o) => return finish(&app, &[o]),
     };
 
     // --- one outcome line per hostname, in request order ---
@@ -171,7 +166,7 @@ pub async fn update(
             update_host(&app, &principal, hostname, &addrs, ip, &ip_s, &ua, auth_type).await,
         );
     }
-    finish(&app, &outcomes, &principal.username, &ua)
+    finish(&app, &outcomes)
 }
 
 /// The request's parameters. dyn puts them in the query string for both GET and POST; a POST that
@@ -299,6 +294,18 @@ async fn update_host(
         Ok(None) => return Outcome::NoHost,
         Err(_) => return Outcome::Error,
     };
+    // Authorize once per name: RR Manager on this exact (zone, label) — or anyone who manages the zone.
+    match authz::rr_manager(&app.db, &principal.group_ids, principal.is_superadmin, zone.id, &label).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(
+                actor = %principal.username, source = principal.source.as_str(), src = %ip_s, ua = %ua,
+                zone = %zone.origin, label = %label, result = "notyours", "ddns update"
+            );
+            return Outcome::NotYours;
+        }
+        Err(_) => return Outcome::Error,
+    }
 
     let mut worst: Option<Outcome> = None;
     let mut changed = false;
@@ -330,7 +337,6 @@ async fn update_host(
     }
 }
 
-/// Authenticate a DDNS request (Bearer wins over Basic).
 /// Authenticate a DDNS request: Bearer first, then HTTP Basic. `ip` is the resolved client address —
 /// the brute-force brake counts failures against it (and, for Basic, against the account). A locked
 /// account/source is `abuse` (429), which is exactly what dyndns2 says about a blocked username; it is
@@ -359,7 +365,7 @@ fn auth_outcome(e: AuthError) -> Outcome {
     }
 }
 
-/// Update one address family for `(zone, label)`.
+/// Update one address family for `(zone, label)`; the caller has already been authorized for it.
 #[allow(clippy::too_many_arguments)]
 async fn update_one(
     app: &AppState,
@@ -371,15 +377,6 @@ async fn update_one(
     ip: std::net::IpAddr,
     auth_type: &str,
 ) -> Outcome {
-    // Authorize: RR Manager on this exact (zone, label) — or anyone who manages the zone.
-    match authz::rr_manager(&app.db, &principal.group_ids, principal.is_superadmin, zone.id, label)
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => return Outcome::NotYours,
-        Err(_) => return Outcome::Error,
-    }
-
     let ttl = app.cfg.ddns_rr_ttl as i32;
     let res = match family {
         Family::V4 => set_a(&app.db, zone.id, label, addr, ttl).await,
@@ -410,100 +407,63 @@ async fn update_one(
     }
 }
 
-/// Set the A set at `(zone,label)` to exactly `[addr]`. Returns `(changed, old_value)` — `changed` is
-/// false if already at the requested value; `old_value` is the prior single value (for the audit
-/// before-state). Updates the existing row **in place** (preserving `created_at`) rather than
-/// delete+recreate, so a router refreshing its IP doesn't reset the record's creation time. Both the
-/// insert and the update fire the after_save hook (serial bump + enqueue).
-async fn set_a(
-    db: &sea_orm::DatabaseConnection,
-    zone_id: i32,
-    label: &str,
-    addr: &str,
-    ttl: i32,
-) -> Result<(bool, Option<String>), sea_orm::DbErr> {
-    let existing = rr::a::Entity::find()
-        .filter(rr::a::Column::ZoneId.eq(zone_id))
-        .filter(rr::a::Column::Label.eq(label))
-        .all(db)
-        .await?;
-    let old = existing.first().map(|e| e.value.clone());
-    if existing.len() == 1 && existing[0].value == addr {
-        return Ok((false, old));
-    }
-    match existing.split_first() {
-        // Keep the first row (update in place → preserves created_at); drop any extras.
-        Some((first, rest)) => {
-            for e in rest {
-                rr::a::Entity::delete_by_id(e.id).exec(db).await?;
+/// `set_a` / `set_aaaa`: set the A (AAAA) set at `(zone, label)` to exactly `[addr]`. Returns
+/// `(changed, old_value)` — `changed` is false if already at the requested value; `old_value` is the
+/// prior single value (for the audit before-state). Updates the existing row **in place** (preserving
+/// `created_at`) rather than delete+recreate, so a router refreshing its IP doesn't reset the record's
+/// creation time. Both the insert and the update fire the after_save hook (serial bump + enqueue).
+macro_rules! set_addr {
+    ($name:ident, $m:ident) => {
+        async fn $name(
+            db: &sea_orm::DatabaseConnection,
+            zone_id: i32,
+            label: &str,
+            addr: &str,
+            ttl: i32,
+        ) -> Result<(bool, Option<String>), sea_orm::DbErr> {
+            let existing = rr::$m::Entity::find()
+                .filter(rr::$m::Column::ZoneId.eq(zone_id))
+                .filter(rr::$m::Column::Label.eq(label))
+                .all(db)
+                .await?;
+            let old = existing.first().map(|e| e.value.clone());
+            if existing.len() == 1 && existing[0].value == addr {
+                return Ok((false, old));
             }
-            let mut am: rr::a::ActiveModel = first.clone().into();
-            am.value = Set(addr.to_string());
-            am.ttl = Set(ttl);
-            am.update(db).await?;
-        }
-        // No existing record → create one.
-        None => {
-            rr::a::ActiveModel {
-                id: NotSet,
-                zone_id: Set(zone_id),
-                label: Set(label.to_string()),
-                ttl: Set(ttl),
-                value: Set(addr.to_string()),
-                ..Default::default() // created_at/updated_at stamped by before_save
+            match existing.split_first() {
+                // Keep the first row (update in place → preserves created_at); drop any extras.
+                Some((first, rest)) => {
+                    for e in rest {
+                        rr::$m::Entity::delete_by_id(e.id).exec(db).await?;
+                    }
+                    let mut am: rr::$m::ActiveModel = first.clone().into();
+                    am.value = Set(addr.to_string());
+                    am.ttl = Set(ttl);
+                    am.update(db).await?;
+                }
+                None => {
+                    rr::$m::ActiveModel {
+                        id: NotSet,
+                        zone_id: Set(zone_id),
+                        label: Set(label.to_string()),
+                        ttl: Set(ttl),
+                        value: Set(addr.to_string()),
+                        ..Default::default() // created_at/updated_at stamped by before_save
+                    }
+                    .insert(db)
+                    .await?;
+                }
             }
-            .insert(db)
-            .await?;
+            Ok((true, old))
         }
-    }
-    Ok((true, old))
+    };
 }
-
-async fn set_aaaa(
-    db: &sea_orm::DatabaseConnection,
-    zone_id: i32,
-    label: &str,
-    addr: &str,
-    ttl: i32,
-) -> Result<(bool, Option<String>), sea_orm::DbErr> {
-    let existing = rr::aaaa::Entity::find()
-        .filter(rr::aaaa::Column::ZoneId.eq(zone_id))
-        .filter(rr::aaaa::Column::Label.eq(label))
-        .all(db)
-        .await?;
-    let old = existing.first().map(|e| e.value.clone());
-    if existing.len() == 1 && existing[0].value == addr {
-        return Ok((false, old));
-    }
-    match existing.split_first() {
-        Some((first, rest)) => {
-            for e in rest {
-                rr::aaaa::Entity::delete_by_id(e.id).exec(db).await?;
-            }
-            let mut am: rr::aaaa::ActiveModel = first.clone().into();
-            am.value = Set(addr.to_string());
-            am.ttl = Set(ttl);
-            am.update(db).await?;
-        }
-        None => {
-            rr::aaaa::ActiveModel {
-                id: NotSet,
-                zone_id: Set(zone_id),
-                label: Set(label.to_string()),
-                ttl: Set(ttl),
-                value: Set(addr.to_string()),
-                ..Default::default() // created_at/updated_at stamped by before_save
-            }
-            .insert(db)
-            .await?;
-        }
-    }
-    Ok((true, old))
-}
+set_addr!(set_a, a);
+set_addr!(set_aaaa, aaaa);
 
 /// Build the response: one `\n`-joined line per outcome (per hostname, in request order — or a
 /// single line for a whole-request failure) and the worst HTTP status of them.
-fn finish(app: &AppState, outcomes: &[Outcome], _actor: &str, _ua: &str) -> Response {
+fn finish(app: &AppState, outcomes: &[Outcome]) -> Response {
     for o in outcomes {
         app.metrics.ddns_update(o.label());
     }
@@ -516,7 +476,7 @@ fn finish(app: &AppState, outcomes: &[Outcome], _actor: &str, _ua: &str) -> Resp
 /// `badagent`, so the body stays in the protocol's vocabulary (a client that parses the body sees a
 /// permanent failure instead of an unknown keyword); the 405 status carries the same signal.
 pub async fn reject_method(State(app): State<AppState>) -> Response {
-    finish(&app, &[Outcome::BadAgent], "-", "-")
+    finish(&app, &[Outcome::BadAgent])
 }
 
 #[cfg(test)]
