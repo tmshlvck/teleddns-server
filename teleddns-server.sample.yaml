@@ -10,6 +10,9 @@
 # Database. Scheme picks the engine:
 #   sqlite://<path>      SQLite (the file is created if missing)
 #   postgres://<dsn...>  PostgreSQL
+# A relative path is relative to the working directory, which the packaged systemd
+# unit sets to /var/lib/teleddns-server: there the line below means
+# "sqlite:///var/lib/teleddns-server/teleddns.sqlite".
 db_dsn: "sqlite://teleddns.sqlite"
 # db_dsn: "postgres://teleddns:secret@localhost:5432/teleddns"
 

@@ -14,8 +14,8 @@
 set -e
 
 CONFIG=/etc/teleddns/teleddns-server.yaml
-STATE=/var/lib/teleddns     # the unit's WorkingDirectory: relative paths resolve here
-KEEP=5                      # newest backups kept per database
+STATE=/var/lib/teleddns-server  # the unit's WorkingDirectory: relative paths resolve here
+KEEP=5                          # newest backups kept per database
 
 backup() {
 	[ -f "$CONFIG" ] || return 0

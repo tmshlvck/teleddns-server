@@ -400,7 +400,10 @@ installs and runs each one in every suite of the APT repo (`.github/deb-smoke-te
 publishes to apt.telephant.eu, from where hosts pick it up on their next `apt upgrade` — which
 restarts the service and runs any new migration. `debian/preinst` copies the SQLite database first;
 that copy is the only way back from a one-way upgrade, so keep it working. Packaging lives in
-`[package.metadata.deb]` (`Cargo.toml`) and `debian/` (unit + maintainer scripts).
+`[package.metadata.deb]` (`Cargo.toml`) and `debian/` (unit + maintainer scripts). Paths are named after the
+package: state in `/var/lib/teleddns-server` (the unit's `StateDirectory`, which `debian/preinst`
+must agree with), config in `/etc/teleddns/teleddns-server.yaml`. README §3 shows the same unit for a
+hand-built install, and CI fails if the two differ in anything but `ExecStart`.
 
 **The number does not encode compatibility.** Nothing depends on this crate — it is an application,
 never published — so semver's mechanical meaning does not apply and a breaking change does not have

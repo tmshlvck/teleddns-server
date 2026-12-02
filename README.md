@@ -44,7 +44,7 @@ Copy [`teleddns-server.sample.yaml`](teleddns-server.sample.yaml) and edit. The
 essentials (every key is optional — built-in defaults apply):
 
 ```yaml
-db_dsn: "sqlite:///var/lib/teleddns/db.sqlite"   # or postgres://…
+db_dsn: "sqlite:///var/lib/teleddns-server/teleddns.sqlite"   # or postgres://…
 listen_addr: "0.0.0.0:8080"                       # loopback + a proxy in production (below)
 
 backend: "log"                        # "log" (default, no-op: logs the rendered zone) or "knot"
@@ -488,9 +488,10 @@ apt update && apt install teleddns-server
 The package ships the binary (`/usr/bin/teleddns-server`), the systemd unit
 (`teleddns-server.service`, not enabled until you enable it, and skipped while
 `/etc/teleddns/teleddns-server.yaml` does not exist), `/etc/teleddns` (root:knot,
-0750) and the sample config in `/usr/share/doc/teleddns-server/`. The unit creates
-`/var/lib/teleddns` (knot, 0750) and runs there, so a relative `sqlite://` path lands
-in it.
+0750) and the sample config, `/usr/share/teleddns-server/teleddns-server.sample.yaml`
+(not under `/usr/share/doc`, which minimized Ubuntu images do not install). The unit
+creates `/var/lib/teleddns-server` (knot, 0750) and runs there, so a relative
+`sqlite://` path lands in it.
 
 **Upgrades are automatic and one-way.** `apt upgrade` restarts an enabled service,
 and the new binary runs any new migration on start, after which the previous version
@@ -502,12 +503,13 @@ teleddns-server=<old version>`. A PostgreSQL database is not backed up: take a
 `pg_dump` first. (The backup reads `db_dsn` from the config file; a DSN set only
 through `TELEDDNS_DB_DSN` is not seen.)
 
-**Elsewhere: build it.**
+**Elsewhere: build it**, and install the same unit (§3); it creates
+`/var/lib/teleddns-server` itself.
 
 ```sh
 cargo build --release
 sudo install -m0755 target/release/teleddns-server /usr/local/bin/
-sudo install -d -o knot -g knot /var/lib/teleddns /etc/teleddns
+sudo install -d -o root -g knot -m 0750 /etc/teleddns
 ```
 
 ### 2. Knot master — base config
@@ -600,7 +602,7 @@ carrying a `dnssec-signing` policy while everything else stays on `master`. See
 `/etc/teleddns/teleddns-server.yaml`:
 
 ```yaml
-db_dsn: "sqlite:///var/lib/teleddns/teleddns.sqlite"   # or postgres://…
+db_dsn: "sqlite:///var/lib/teleddns-server/teleddns.sqlite"   # or postgres://…
 listen_addr: "127.0.0.1:8080"                     # loopback, behind the proxy
 trust_proxy: true                                 # honor X-Forwarded-For from the proxy
 
@@ -616,28 +618,46 @@ ops_ip_src_allowed: ["10.9.0.0/24"]                  # Prometheus / uptime host
 ui_title: "Example DNS"                           # navbar brand
 ```
 
-With the package, the unit is already installed (`systemctl cat teleddns-server`;
-change it with `systemctl edit teleddns-server`, e.g. a `ReadWritePaths=` for a
-`knot_zone_dir` outside `/var/lib/knot`). Built by hand,
-`/etc/systemd/system/teleddns-server.service`:
+Install it `0640`, group `knot` (it may hold an SSO client secret, and the service
+reads it as knot).
+
+The package installs the unit as `/usr/lib/systemd/system/teleddns-server.service`
+(`systemctl cat teleddns-server`). Change it with a drop-in (`systemctl edit
+teleddns-server`), e.g. a `ReadWritePaths=` for a `knot_zone_dir` outside
+`/var/lib/knot`, never by editing the file: an upgrade replaces it. Built by hand,
+install the same unit as `/etc/systemd/system/teleddns-server.service` — it is
+[`debian/teleddns-server.service`](debian/teleddns-server.service), with only
+`ExecStart` pointing at `/usr/local/bin`:
 
 ```ini
 [Unit]
-Description=teleddns-server (DNS + DDNS control plane)
+Description=teleddns-server (DNS + DDNS control plane for Knot)
+Documentation=https://github.com/tmshlvck/teleddns-server
 After=network-online.target knot.service
 Wants=network-online.target
+# Installed but not configured yet: skip the start instead of failing it.
+ConditionPathExists=/etc/teleddns/teleddns-server.yaml
 
 [Service]
+# As Knot's user: it writes Knot's zone files and talks to its control socket.
 User=knot
 Group=knot
 ExecStart=/usr/local/bin/teleddns-server -c /etc/teleddns/teleddns-server.yaml
+# /var/lib/teleddns-server, created and owned by knot. A relative sqlite:// DSN lands here
+# (debian/preinst resolves it the same way when it backs the database up).
+StateDirectory=teleddns-server
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/teleddns-server
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/teleddns /var/lib/knot /run/knot
 ProtectHome=true
 PrivateTmp=true
+# Knot's zone directory and control socket. "-": a path that does not exist (Knot
+# stopped, so no /run/knot) must not fail the start with a namespace error.
+# knot_zone_dir elsewhere? Add it in a drop-in: systemctl edit teleddns-server
+ReadWritePaths=-/var/lib/knot -/run/knot
 
 [Install]
 WantedBy=multi-user.target

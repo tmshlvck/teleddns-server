@@ -11,11 +11,11 @@ ConditionPathExists=/etc/teleddns/teleddns-server.yaml
 User=knot
 Group=knot
 ExecStart=/usr/bin/teleddns-server -c /etc/teleddns/teleddns-server.yaml
-# /var/lib/teleddns, created and owned by knot. A relative sqlite:// DSN lands here
+# /var/lib/teleddns-server, created and owned by knot. A relative sqlite:// DSN lands here
 # (debian/preinst resolves it the same way when it backs the database up).
-StateDirectory=teleddns
+StateDirectory=teleddns-server
 StateDirectoryMode=0750
-WorkingDirectory=/var/lib/teleddns
+WorkingDirectory=/var/lib/teleddns-server
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true

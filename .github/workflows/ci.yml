@@ -38,6 +38,13 @@ jobs:
       - name: test
         run: cargo test --locked
 
+      # README §3 shows the packaged unit for a hand-built install; only ExecStart differs.
+      - name: README's unit is debian/teleddns-server.service
+        run: |
+          diff -u \
+            <(sed 's|/usr/bin/teleddns-server|/usr/local/bin/teleddns-server|' debian/teleddns-server.service) \
+            <(awk '/`ExecStart` pointing at `\/usr\/local\/bin`:/{f=1;next} f&&/^```ini/{p=1;next} p&&/^```/{exit} p' README.md)
+
   msrv:
     name: Build on MSRV
     runs-on: ubuntu-latest

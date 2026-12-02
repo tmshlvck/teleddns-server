@@ -17,14 +17,14 @@ apt-get update -qq
 apt-get install -y -qq curl /dist/*.deb >/dev/null
 teleddns-server --version
 
-install -d -o knot -g knot -m 0750 /var/lib/teleddns
+install -d -o knot -g knot -m 0750 /var/lib/teleddns-server
 install -m 0640 -g knot /dev/stdin /etc/teleddns/teleddns-server.yaml <<'EOF'
 db_dsn: "sqlite://teleddns.sqlite"
 listen_addr: "127.0.0.1:8080"
 backend: "log"
 EOF
 
-cd /var/lib/teleddns
+cd /var/lib/teleddns-server
 runuser -u knot -- teleddns-server -c /etc/teleddns/teleddns-server.yaml serve &
 pid=$!
 # Generous: under QEMU the first start (migrations, argon2 for the seeded admin) is slow.
@@ -40,4 +40,4 @@ kill $pid
 wait $pid || true
 
 dpkg -i /dist/*.deb
-ls -l /var/lib/teleddns/teleddns.sqlite.*.bak
+ls -l /var/lib/teleddns-server/teleddns.sqlite.*.bak

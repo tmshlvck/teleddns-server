@@ -82,7 +82,9 @@ assets = [
     ["DYNDNS2.md", "usr/share/doc/teleddns-server/DYNDNS2.md", "644"],
     ["DNSSEC.md", "usr/share/doc/teleddns-server/DNSSEC.md", "644"],
     ["CHANGELOG.md", "usr/share/doc/teleddns-server/CHANGELOG.md", "644"],
-    ["teleddns-server.sample.yaml", "usr/share/doc/teleddns-server/teleddns-server.sample.yaml", "644"],
+    # Not under /usr/share/doc: minimized Ubuntu images (containers, minimal cloud images) tell dpkg to
+    # skip that tree, and the sample is what the operator starts the config from.
+    ["teleddns-server.sample.yaml", "usr/share/teleddns-server/teleddns-server.sample.yaml", "644"],
 ]
 maintainer-scripts = "debian/"
 # debian/teleddns-server.service. Not enabled on install: it needs a config first. An enabled service
