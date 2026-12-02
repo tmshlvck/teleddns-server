@@ -8,7 +8,19 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
-## Unreleased
+## [0.4.8] — 2026-12-02
+
+Packaging only: the first release published as a `.deb`. **No code changed since 0.4.7** — no config
+key or migration changed, so this upgrade is not one-way.
+
+### Upgrading
+
+- A host on a hand-built binary moves to the package once: stop and disable the service, remove
+  `/etc/systemd/system/teleddns-server.service` (it would override the packaged unit and start the
+  old binary) and `/usr/local/bin/teleddns-server`, `systemctl daemon-reload`, then `apt install
+  teleddns-server` and `systemctl enable --now teleddns-server`. Make `db_dsn` an absolute path
+  first: the packaged unit runs in `/var/lib/teleddns`, so a relative one resolves there now.
+- No config key was added, renamed or removed.
 
 ### Added
 
