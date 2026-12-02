@@ -851,9 +851,8 @@ Rust 2021 / `tokio`; `axum` 0.8; `SeaORM` 2.0 (`sqlx-sqlite` + `sqlx-postgres`,
 for layered config; `prometheus` for metrics; `tracing` for structured logs.
 Passwords are argon2id (via the library); API keys are SHA-256-hashed. Built on
 [`relativelylight`](https://github.com/tmshlvck/relativelylight) — a crates.io
-dependency at `version = "0.5"` (one compatible range for a `0.x` crate; `Cargo.lock`
-pins the exact version), feature `sso` (everything else is always compiled since
-0.5). **No front-end dependency beyond Bootstrap 5's stylesheet:** the console is
+dependency at `version = "0.6"` (one compatible range for a `0.x` crate; `Cargo.lock`
+pins the exact version), feature `sso` (everything else is always compiled). **No front-end dependency beyond Bootstrap 5's stylesheet:** the console is
 server-rendered HTML with no framework, no build step and no script file.
 
 ### 11.2 Library boundary — reuse vs. build
@@ -921,7 +920,7 @@ Knot backend + worker, §8 operability, §9 config + CLI.
 
 **Open items / TODO:**
 
-- **Passkeys** (§3.5, §4.1) are not turned on — TOTP 2FA is. relativelylight 0.5 has
+- **Passkeys** (§3.5, §4.1) are not turned on — TOTP 2FA is. relativelylight has
   them behind its `passkeys` feature, and the tables exist (`m0010`); enabling them is
   configuration (an `rp_id` and origin) and one panel entry. "Has a strong factor"
   (which disables DDNS HTTP Basic) currently means TOTP or SSO.
@@ -952,7 +951,7 @@ Knot backend + worker, §8 operability, §9 config + CLI.
   cookie-authenticated write (§4.1).
 - **Timezone display is done** (was deferred): the DB and the APIs stay UTC, and the
   console formats every timestamp server-side in the zone chosen on `/profile` —
-  cells, datetime inputs and CSV exports alike. The picker (relativelylight 0.5's
+  cells, datetime inputs and CSV exports alike. The picker (relativelylight's
   `time::picker`: every zone the host knows; a first visit takes the browser's) is a
   card on the profile page, not navbar chrome: it is a personal setting, and the
   navbar is kept to navigation. Every page names its zone in the navbar instead

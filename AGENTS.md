@@ -11,7 +11,7 @@ deviates from the dyn API) is [`DYNDNS2.md`](DYNDNS2.md) — keep it in step wit
 
 A Rust rewrite of a co-located DNS + Dynamic-DNS control-plane for a Knot DNS
 master, built on the [`relativelylight`](https://github.com/tmshlvck/relativelylight)
-back-office library (a **crates.io dependency**, `version = "0.5"` in `Cargo.toml`). The library
+back-office library (a **crates.io dependency**, `version = "0.6"` in `Cargo.toml`). The library
 provides the SeaORM CRUD engine + metadata, the server-rendered admin UI
 (`crud::Admin` — plain HTML fragments, no JavaScript framework), and `auth`
 (users/groups/sessions/login/profile, argon2id, TOTP, API keys, the `Authz` gate). Everything
@@ -149,14 +149,13 @@ password + 2FA), then exercise `/api/...`.
   entity the panel doesn't list before it consults any gate. Never inline one of them.
 - **Cookie-authenticated writes need the CSRF token.** relativelylight's own forms and
   the `crud` engine (`engine.csrf(auth.csrf())` in `web/entities.rs`) render and enforce it. The app
-  owns no cookie-authenticated form of its own any more (0.5 took the API-key card over); one added
-  must carry `Csrf::hidden_input(&s.csrf)` from the `ProfileSection` and check `Csrf::verify`.
+  owns no cookie-authenticated form of its own; one added must carry `Csrf::hidden_input(&s.csrf)` from the `ProfileSection` and check `Csrf::verify`.
   Bearer-authenticated surfaces are exempt by design, so `/api` and `/client/v4` stay
   header-only.
 - **The library schedules nothing; the worker does.** `relativelylight` spawns no tasks, so
   `Auth::prune` (expired sessions on *both* clocks + expired lockout rows) is called hourly from
-  `backend::worker`, next to the reconcile and full-resync passes (0.5 removed the free `auth::prune`;
-  only the handle knows our `session_idle_secs`). Missing a prune is harmless
+  `backend::worker`, next to the reconcile and full-resync passes (a method, because only the handle
+  knows our `session_idle_secs`). Missing a prune is harmless
   — expired rows read as absent — so it stays best-effort.
 - **One address, resolved once, at the edge.** `relativelylight::middleware::resolve_real_ip` is the
   **outermost** layer in `app.rs` (`Router::layer` wraps, so it is the last one added) and is
@@ -178,7 +177,7 @@ password + 2FA), then exercise `/api/...`.
   the only log with a switch, because it is the only one a reverse proxy duplicates.
 - **One password policy, one wiring.** `config.password_level` feeds `Auth::password_policy`, and
   that one setting screens the profile + manager pages **and** the console's user form, which is
-  `auth::user::meta_model(&auth)` (0.5) and takes its validator from the `Auth`. Don't configure the
+  `auth::user::meta_model(&auth)` and takes its validator from the `Auth`. Don't configure the
   user table by hand again: a second wiring is the documented way around the first. The console sets
   an account's *first* password only (`create_only`); every later one is the manager page's, which
   also signs the account out. It governs typed input only — `admin reset-password` and the
@@ -282,17 +281,13 @@ password + 2FA), then exercise `/api/...`.
   (regex on a non-username claim is ignored). See `src/sso.rs`.
 - **Native list pagination** reads the zone's rows then paginates in memory
   (correct; a DB-level cross-table optimization is deferred).
-- **CORS** is still not added; the only network filter is the CIDR source-admission list
-  (`ip_src_allowed`). Everything else on the old list of gaps has landed: real-ip resolution is the
-  library's `resolve_real_ip` layer (see the invariant above), CSRF covers every cookie-authenticated
-  write, and 0.2.0 brought re-auth before a password/2FA change, session invalidation after a password
-  change, and TOTP recovery codes; 0.5 brought re-auth through the IdP for SSO accounts (a
-  **Confirm with …** round trip before a sensitive change). Passkeys exist in the library (feature
+- **CORS** is not added; the only network filter is the CIDR source-admission list
+  (`ip_src_allowed`). Passkeys exist in the library (feature
   `passkeys`) but are **not** turned on here: it is ~130 crates and an `rp_id`/origin to configure,
   and nothing asked for it yet. Turning it on is the feature, `Auth::passkeys(..)`, and
   `auth::passkey::meta_model()` in the Accounts group; the tables already exist (`m0010`).
-- **Timezones are done.** The DB and the APIs stay UTC; the picker is relativelylight 0.5's
-  `time::picker` (every zone the host knows — there is no configured list any more) driven by
+- **Timezones are done.** The DB and the APIs stay UTC; the picker is relativelylight's
+  `time::picker` (every zone the host knows) driven by
   `time::JS`, which sets a cookie and reloads, with no route behind it; a first visit takes the
   browser's zone. The **server** formats every timestamp with that cookie — table cells, datetime
   inputs and the CSV export alike, so an export matches what is on screen. **The picker lives on
@@ -300,12 +295,12 @@ password + 2FA), then exercise `/api/...`.
   stays navigation. It is `web::tz_section`, a `profile_card` from `Auth::profile_extra`. Because it
   is not on every page, **every page names its zone in the navbar** ("TZ: …", linking to the card's
   `#timezone` anchor once someone is signed in). Don't put the picker back in `shell.html`.
-- **One shell, one navbar, for every page** (`Shell::new`). Since 0.5 the library hands
+- **One shell, one navbar, for every page** (`Shell::new`). The library hands
   `login_shell`, `profile_shell` and `csrf_rejection` the request's `Parts`, so its pages get the
   same chrome as ours: the active item, the zone. `who` decides whether the links appear at
   all — Superadmins only, since Dashboard and Console are `403` for anyone else; it is the *caller*
   on a manager's `/profile/{id}` too, which is the right name for the navbar. A badge by the name
-  says when the account should choose a new password (`Identity::password_change` — 0.5 flags an
+  says when the account should choose a new password (`Identity::password_change` — the library flags an
   account whose password someone else set, e.g. in the console). The right-hand side is drawn the way
   climb draws it: the zone, then the name as a `<details>` menu holding Profile and Log out (a
   disclosure, not a Bootstrap dropdown, which would need the JS bundle), then the theme toggle. The
@@ -315,62 +310,40 @@ password + 2FA), then exercise `/api/...`.
   account's id to the library's manager page, `/profile/{id}` — the only path that turns off another
   user's 2FA and the reset that revokes the target's sessions and re-authenticates the admin. The
   console's form sets an account's *first* password only.
-- `relativelylight` is a **crates.io dependency** (`version = "0.6"`), which for a `0.x` crate is one
-  compatible range: a patch release is picked up, a behaviour break bumps the minor and is not (0.4.1
-  was the exception: it broke in a patch, though not in anything we use — read the changelog even for a
-  patch), and `Cargo.lock` pins the exact version regardless. We are on **0.6.0**. What 0.6 changed
-  for us (library `docs/MIGRATION-0.6.md`): `Admin::table(Table::new(..))` replaces `entity_with`;
-  field hooks are setters (`on_write_str(dns::normalize_label)`, no `WriteTransform`); a row label is
-  `label_column` / `label_sql`, never a closure, and `crud.check()` runs every label at startup (so
-  `build_engine` is `async` and fallible); `Auth::profile_managers` replaces `admin_group`;
-  `IpLockout` takes an `IpAddr`; `Lockout`'s fields are private (log the config values instead);
-  `net::in_nets` is gone (`net.rs` matches with `contains`); and a constraint the database refuses
-  comes back from `Admin::submit` as `Outcome::Invalid` (a `422` with the form), not a `409`. What 0.5 changed
-  for us (library `docs/MIGRATION-0.5.md`): only `sso` is a feature now (the rest is always
-  compiled); everything in `crud` is imported from `crud::` (no `crud::ui::`/`seaorm::`/`engine::`);
-  the engine's settings (`csrf`, `on_write`) are set on the `Engine` after `crud.into_engine()`; the
-  accounts panel is the library's `meta_model()`s; **API keys are the library's** (`Auth::api_keys`
-  for the profile card, `Auth::identify_key` for the bearer check, `auth_api_key` — our `api_key`
-  renamed by `m0010`); the profile page is a grid of `profile_card`s; and the auth tables grew six
-  columns and three tables (`m0010`). A row's link is `MetaModel::view_path`, a display formatter is
-  `MetaField::format_cell`, both on the model. We still do **not** serve the relation `Picker`
-  (`picker_path`): a relation past `picker_threshold` (50) stays a `<select>` of every row, which is
-  fine for a zone list, and "+ New" / relation links (`picker_create`, `picker_view`) need it.
-  0.4.0 moved to **SeaORM 2.0** —
-  our entities and `DatabaseConnection` go straight into `MetaModel::new` / `Crud::new` / `Auth::new`,
-  so `sea-orm` and `sea-orm-migration` in `Cargo.toml` must be the same major as the library's. What
-  2.0 changed in our own code: a hand-built `Statement` goes through `query_one_raw` /
-  `query_all_raw` / `execute_raw`; `DatabaseBackend` is `#[non_exhaustive]`; and `Expr`'s
-  `.add` / `.div` / `.count` moved to `sea_query::ExprTrait`. **Import `ExprTrait` in the narrowest
-  scope that needs it** — a block or a closure, never a module or a function: it is implemented for
-  every `Into<Expr>`, so in scope it captures `i64::max` and `Value::is_null` (`stats.rs` hit exactly
-  this). Tables `m0001` creates come out slightly different under 2.0 — on SQLite `i64` columns are
-  `integer` where 1.1 wrote `bigint` (the same 64-bit affinity), on PostgreSQL `id` is an identity
-  column where 1.1 made it `serial` — so a fresh database and an upgraded one differ in DDL but not
-  in behaviour. Don't "fix" either toward the other. Of 0.4's own changes we took
-  `WriteEvent::actor` (`audit.rs` — a
-  self-service password change rotates the session before its event fires, so the cookie names
-  nobody). From 0.4.1 we took `Auth::on_error`
-  (`app::LogErrors` — a DB failure at login still answers the visitor `401`, and is logged here rather
-  than lost). 0.4.2 made askama **private** to the library — no template type of it is public — so
-  our askama is ours to version (0.16, without `config`: no `askama.toml`, and that feature pulls the
-  unmaintained `basic-toml`). 0.4.3's `ProfileSection::headers` is what lets the profile card
-  preselect the caller's zone. 0.3.0 before it re-homed the web UI in Rust: `Crud::new(db)` lost its mount path, `render()` became `async render_for(&headers, &state)`,
-  writes need a `post` route calling `submit(&headers, ip, &body, &state)` (raw `Bytes` — a CSV
-  import is a real file upload), `Table::format` takes a Rust closure instead of a string of
-  JavaScript, `Auth::profile_extra` is handed a `ProfileSection` (identity **and** this request's
-  CSRF token), and the `openapi` feature, the
-  JSON/metadata API and `Crud::into_router` no longer exist. **Reads are gated now** — `render_for`
-  answers 401/403 itself rather than rendering rows a caller may not read. The 0.2.0 defaults it
-  inherits are still in force: CSRF on the auth forms, the DB-backed login lockout, the mandatory
-  `resolve_real_ip` layer, `set_password` as a reset plus `reset_admin_access` for break-glass, an
-  empty input on a *nullable* column stored as `NULL`, `NOT NULL` columns enforced as `required` (a
-  hook-stamped column must be `read_only`), and `#[non_exhaustive]` public types (build them from
-  `Default` + setters, never a struct literal). Moving to `0.7` will be a read of the library's
-  `CHANGELOG.md` and `docs/MIGRATION-*.md`, not a version bump.
+- `relativelylight` is a **crates.io dependency** (`version = "0.6"`; we are on **0.6.0**). For a
+  `0.x` crate that is one compatible range — a patch is picked up, a behaviour break bumps the minor —
+  but read the changelog even for a patch (0.4.1 broke in one), and `Cargo.lock` pins the exact
+  version regardless. Moving to `0.7` is a read of the library's `CHANGELOG.md` and
+  `docs/MIGRATION-*.md`, not a version bump; how earlier moves landed here is in our `CHANGELOG.md`
+  and `git log`. What stays true, and is easy to get wrong:
+  - **SeaORM is the library's major (2.0)**, since our entities and `DatabaseConnection` go straight
+    into `MetaModel::new` / `Crud::new` / `Auth::new` — `sea-orm` and `sea-orm-migration` in
+    `Cargo.toml` must match it. A hand-built `Statement` goes through `query_one_raw` /
+    `query_all_raw` / `execute_raw`. **Import `sea_query::ExprTrait` in the narrowest scope that
+    needs it** — a block or a closure, never a module or a function: it is implemented for every
+    `Into<Expr>`, so in scope it captures `i64::max` and `Value::is_null` (`stats.rs` hit exactly
+    this).
+  - Tables `m0001` creates differ slightly between a database created under SeaORM 2.0 and one
+    upgraded from 1.1 — on SQLite `i64` columns are `integer` where 1.1 wrote `bigint` (the same
+    64-bit affinity), on PostgreSQL `id` is an identity column where 1.1 made it `serial`. Same
+    behaviour; don't "fix" either toward the other.
+  - askama is private to the library, so ours is ours to version (0.16, without `config`: no
+    `askama.toml`, and that feature pulls the unmaintained `basic-toml`).
+  - Public library types are `#[non_exhaustive]`: build them from `Default` + setters, never a
+    struct literal. A field's hooks are its setters (`validate_str`, `on_write_str`, `format_cell`);
+    a row label is `label_column` or `label_sql`, and `crud.check()` runs every label once at
+    startup, which is why `build_engine` is `async` and fallible.
+  - **Reads are gated**: `render_for` answers 401/403 itself rather than rendering rows a caller may
+    not read. A write the database refuses (a unique origin, say) comes back from `submit` as
+    `Outcome::Invalid` — the form again with a `422` — not an error page.
+  - An empty input on a *nullable* column is stored as `NULL`; a `NOT NULL` column is `required`, so
+    a hook-stamped one must be `read_only`.
+  - We do **not** serve the relation `Picker` (`picker_path`): a relation past `picker_threshold`
+    (50) stays a `<select>` of every row, which is fine for a zone list; "+ New" and relation links
+    (`picker_create`, `picker_view`) would need it.
 - **Audit** is written by `audit.rs`, and **every path that writes or deletes app state goes through
   it** — there are exactly three ways in: the `WriteObserver` relativelylight fires for the admin
-  auto-CRUD + auth handlers (sign-ins and API-key mints/revokes included, since 0.5);
+  auto-CRUD + auth handlers (sign-ins and API-key mints/revokes included);
   `Audit::record` (DDNS/API/CF, principal + `RealIp` already
   resolved); and `Audit::record_local` for the paths with no request behind them (`admin import`,
   `admin reset-password`, the first-start seed, the retention pass), actored by the shell user with
