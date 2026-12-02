@@ -8,6 +8,29 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.10] — 2026-12-02
+
+Packaging fixes, before any host installs the package. **No code, config key or migration changed.**
+
+### Upgrading
+
+- Nothing to do for a host that has not installed the package (none had). One that installed 0.4.8
+  or 0.4.9 and keeps its database in `/var/lib/teleddns`: stop the service, move the database to
+  `/var/lib/teleddns-server/` and update `db_dsn`, then upgrade. The unit no longer lets the
+  service write to the old directory.
+
+### Changed
+
+- **State directory is `/var/lib/teleddns-server`**, named after the package as Debian does, and as
+  the original deployment runbook had it — so hosts set up from that keep their database where it
+  is. It was `/var/lib/teleddns` in 0.4.8 and 0.4.9. The unit, the backup in `preinst`, the README,
+  the sample config and the CI test now all say the same.
+- **The sample config is `/usr/share/teleddns-server/teleddns-server.sample.yaml`.** Under
+  `/usr/share/doc` it was silently missing on minimized Ubuntu images (containers, minimal cloud
+  images), which tell dpkg to skip that tree.
+- README §3 shows the packaged unit for a hand-built install, rather than an older one of its own,
+  and CI fails if the two drift apart.
+
 ## [0.4.9] — 2026-12-02
 
 Dependency security fixes, and one migration step made independent of a library module that
