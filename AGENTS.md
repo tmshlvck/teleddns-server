@@ -261,7 +261,12 @@ password + 2FA), then exercise `/api/...`.
   it too — a fresh database then has the column before the `ALTER` step runs, and an unguarded
   `add_column` is a `duplicate column name` at boot. `m0003` and `m0007` are the worked examples.
   The same holds for the library's tables — `m0001` builds them from the live
-  `auth::table_create_statements` — so `m0010` guards each of 0.5's `auth::upgrade` statements.
+  `auth::table_create_statements` — so `m0010` guards each of the columns relativelylight 0.5 added.
+- **A shipped migration owns its statements.** Applied history cannot be deleted (the migrator refuses
+  to start with an applied step missing), so a step must not depend on a library helper that a later
+  library removes: `m0010` spells out the columns relativelylight 0.5's `auth::upgrade` used to hand
+  it, because 0.7 removes that module. Building *tables* from the library's live entities is fine and
+  is what `m0001` does; a frozen column list is the part that has to be ours.
 - **A shipped migration is never renumbered.** `Migrator::migrations()` is the truth; the two
   `TODO-*.md` plans carry *proposed* numbers that go stale the moment anything else ships. Check the
   vec before picking one, and renumber the plan, not the code.

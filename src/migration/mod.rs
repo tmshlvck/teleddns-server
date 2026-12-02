@@ -1005,8 +1005,8 @@ mod m0009_rr_zone_cascade {
 ///
 /// **One-way**, like `m0008`: the previous binary would find its `api_key` gone. `down` is empty.
 mod m0010_relativelylight_0_5 {
-    use relativelylight::auth::upgrade;
-    use sea_orm::{ConnectionTrait, Statement};
+    use relativelylight::auth::{api_key, passkey};
+    use sea_orm::{ConnectionTrait, Schema, Statement};
     use sea_orm_migration::prelude::*;
 
     pub struct Migration;
@@ -1017,48 +1017,65 @@ mod m0010_relativelylight_0_5 {
         }
     }
 
-    /// `(table, column)` for each of `upgrade::table_alter_statements()`, in its order — the guard
-    /// each statement is run behind. The library documents the six and their order.
-    const NEW_COLUMNS: [(&str, &str); 6] = [
-        ("auth_user", "passkey_handle"),
-        ("auth_user", "password_changed_at"),
-        ("auth_user", "must_change_password"),
-        ("auth_session", "method"),
-        ("auth_session", "passkey_class"),
-        ("auth_session", "reauth_until"),
-    ];
+    /// The six columns 0.5 added, as relativelylight 0.5/0.6's `auth::upgrade::table_alter_statements`
+    /// defined them. Written out here because 0.7 removes `auth::upgrade` (its `docs/TODO.md`): this step
+    /// is applied history and must keep existing — the migrator refuses to start with an applied step
+    /// missing — so what it does has to live in the app. Frozen: a later library change to these columns
+    /// is a new step, never an edit here.
+    fn new_columns() -> [(&'static str, ColumnDef); 6] {
+        let col = |name: &str| ColumnDef::new(Alias::new(name));
+        [
+            // The WebAuthn user handle; unique, through the index below.
+            ("auth_user", col("passkey_handle").string().null().to_owned()),
+            // "Password change required".
+            ("auth_user", col("password_changed_at").big_integer().null().to_owned()),
+            ("auth_user", col("must_change_password").boolean().not_null().default(false).to_owned()),
+            // How a session was authenticated; an SSO account's confirmation at its provider.
+            ("auth_session", col("method").string().not_null().default("").to_owned()),
+            ("auth_session", col("passkey_class").string().null().to_owned()),
+            ("auth_session", col("reauth_until").big_integer().null().to_owned()),
+        ]
+    }
 
     #[async_trait::async_trait]
     impl MigrationTrait for Migration {
         async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
             move_api_keys(m).await?;
 
-            // `IF NOT EXISTS`, so the `auth_api_key` just renamed into place stays as it is.
-            for stmt in upgrade::table_create_statements(m.get_database_backend()) {
-                m.create_table(stmt).await?;
+            // 0.5's three new tables. `IF NOT EXISTS`, so the `auth_api_key` just renamed into place
+            // stays as it is. Built from the library's live entities, as `m0001` builds the rest: a
+            // database old enough to lack them gets them as the library defines them today.
+            let schema = Schema::new(m.get_database_backend());
+            for mut stmt in [
+                schema.create_table_from_entity(api_key::entity::Entity),
+                schema.create_table_from_entity(passkey::entity::Entity),
+                schema.create_table_from_entity(passkey::challenge::Entity),
+            ] {
+                m.create_table(stmt.if_not_exists().to_owned()).await?;
             }
 
-            let alters = upgrade::table_alter_statements();
-            if alters.len() != NEW_COLUMNS.len() {
-                return Err(DbErr::Custom(format!(
-                    "m0010: relativelylight reports {} new auth columns, this step knows {}",
-                    alters.len(),
-                    NEW_COLUMNS.len()
-                )));
-            }
+            // One `ALTER TABLE` per column: SQLite takes one at a time.
             let mut added_handle = false;
-            for ((table, column), stmt) in NEW_COLUMNS.iter().zip(alters) {
-                if !m.has_column(table, column).await? {
-                    m.alter_table(stmt).await?;
-                    added_handle |= *column == "passkey_handle";
+            for (table, mut column) in new_columns() {
+                let name = column.get_column_name();
+                if !m.has_column(table, &name).await? {
+                    m.alter_table(Table::alter().table(Alias::new(table)).add_column(&mut column).to_owned())
+                        .await?;
+                    added_handle |= name == "passkey_handle";
                 }
             }
             // The handle's uniqueness. A fresh table has it inline; only a column added above needs
             // the index (SQLite cannot add a `UNIQUE` column).
             if added_handle {
-                for stmt in upgrade::index_create_statements() {
-                    m.create_index(stmt).await?;
-                }
+                m.create_index(
+                    Index::create()
+                        .name("idx-auth_user-passkey_handle")
+                        .table(Alias::new("auth_user"))
+                        .col(Alias::new("passkey_handle"))
+                        .unique()
+                        .to_owned(),
+                )
+                .await?;
             }
             Ok(())
         }
