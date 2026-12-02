@@ -156,7 +156,7 @@ fn card(width_rem: u32, body: &str) -> String {
 fn panel(engine: &Engine) -> Admin<'_> {
     let t = |slug| Table::new(engine, slug);
     // No component title: the navbar brand is the page's one heading.
-    Admin::new(engine)
+    let dns = Admin::new(engine)
         // A path per model — /admin/zone, /admin/rr_a — so a deep link says what it is.
         .base("/admin")
         // One zone control in the side panel, applied to every table that has a zone: an operator
@@ -169,8 +169,10 @@ fn panel(engine: &Engine) -> Admin<'_> {
                 "DNS zones and their SOA. Creating a zone auto-generates the SOA and a default apex NS; \
                  record changes bump the serial and trigger a backend sync.",
             )
-        )
-        .rr_tables(engine)
+        );
+    RR_TABLES
+        .into_iter()
+        .fold(dns, |a, (slug, ty, desc)| a.table(t(slug).title(format!("RR {ty}")).description(desc)))
         .separator()
         .group("Access")
         .table(
@@ -237,36 +239,28 @@ fn panel(engine: &Engine) -> Admin<'_> {
         )
 }
 
-/// The fourteen per-type record tables, added in one go. `(slug, type, description)`; the title is
-/// `RR <type>`. Each carries the zone in its own column, so `panel`'s shared filter reaches them all.
-trait RrTables<'a> {
-    fn rr_tables(self, engine: &'a Engine) -> Admin<'a>;
-}
+/// The fourteen per-type record tables: `(slug, type, description)`, titled `RR <type>`. Each carries
+/// the zone in its own column, so `panel`'s shared filter reaches them all.
+const RR_TABLES: [(&str, &str, &str); 14] = [
+    ("rr_a", "A", "Address — maps a name to an IPv4 address."),
+    ("rr_aaaa", "AAAA", "IPv6 address — maps a name to an IPv6 address."),
+    ("rr_ns", "NS", "Nameserver — delegates a name to authoritative nameservers."),
+    ("rr_ptr", "PTR", "Pointer — reverse DNS: maps an address back to a name."),
+    ("rr_cname", "CNAME", "Canonical name — aliases one name to another (can't coexist with other records at the same name)."),
+    ("rr_txt", "TXT", "Text — arbitrary text; used for SPF, DKIM, domain verification, etc."),
+    ("rr_mx", "MX", "Mail exchange — where email for the zone is delivered."),
+    ("rr_srv", "SRV", "Service — advertises the host and port of a service (SIP, XMPP, …)."),
+    ("rr_caa", "CAA", "Certification Authority Authorization — which CAs may issue certificates."),
+    ("rr_sshfp", "SSHFP", "SSH fingerprint — publishes SSH host-key fingerprints for verification."),
+    ("rr_tlsa", "TLSA", "TLSA / DANE — binds a certificate or key to a name for TLS."),
+    ("rr_dnskey", "DNSKEY", "DNSSEC public keys for the zone."),
+    ("rr_ds", "DS", "Delegation Signer — the DNSSEC link placed in the parent zone."),
+    ("rr_naptr", "NAPTR", "Naming Authority Pointer — regexp-based rewriting (ENUM, SIP discovery)."),
+];
 
-impl<'a> RrTables<'a> for Admin<'a> {
-    fn rr_tables(mut self, engine: &'a Engine) -> Admin<'a> {
-        const RRS: [(&str, &str, &str); 14] = [
-            ("rr_a", "A", "Address — maps a name to an IPv4 address."),
-            ("rr_aaaa", "AAAA", "IPv6 address — maps a name to an IPv6 address."),
-            ("rr_ns", "NS", "Nameserver — delegates a name to authoritative nameservers."),
-            ("rr_ptr", "PTR", "Pointer — reverse DNS: maps an address back to a name."),
-            ("rr_cname", "CNAME", "Canonical name — aliases one name to another (can't coexist with other records at the same name)."),
-            ("rr_txt", "TXT", "Text — arbitrary text; used for SPF, DKIM, domain verification, etc."),
-            ("rr_mx", "MX", "Mail exchange — where email for the zone is delivered."),
-            ("rr_srv", "SRV", "Service — advertises the host and port of a service (SIP, XMPP, …)."),
-            ("rr_caa", "CAA", "Certification Authority Authorization — which CAs may issue certificates."),
-            ("rr_sshfp", "SSHFP", "SSH fingerprint — publishes SSH host-key fingerprints for verification."),
-            ("rr_tlsa", "TLSA", "TLSA / DANE — binds a certificate or key to a name for TLS."),
-            ("rr_dnskey", "DNSKEY", "DNSSEC public keys for the zone."),
-            ("rr_ds", "DS", "Delegation Signer — the DNSSEC link placed in the parent zone."),
-            ("rr_naptr", "NAPTR", "Naming Authority Pointer — regexp-based rewriting (ENUM, SIP discovery)."),
-        ];
-        for (slug, ty, desc) in RRS {
-            let title = format!("RR {ty}");
-            self = self.table(Table::new(engine, slug).title(title).description(desc));
-        }
-        self
-    }
+/// One console page in the shell (the read handler's page, and the write handler's refused dialog).
+fn console_html(who: &Identity, uri: &Uri, headers: &HeaderMap, body: String) -> String {
+    Shell::new("Console — teleddns", Some(who), uri, headers, body).html()
 }
 
 /// `GET /admin/{entity}` — render one table, or export the view on screen as CSV.
@@ -302,7 +296,7 @@ pub async fn admin_show(
     match panel(&app.engine).render_for(&headers, &state).await {
         // `render_for` is the read enforcement point: a caller the gate refuses gets 401/403 here,
         // not a page with the rows in it.
-        Ok(body) => Html(Shell::new("Console — teleddns", Some(&who), &uri, &headers, body).html()).into_response(),
+        Ok(body) => Html(console_html(&who, &uri, &headers, body)).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -340,11 +334,7 @@ pub async fn admin_save(
             Redirect::to(&to).into_response()
         }
         Ok(Outcome::Invalid(state)) => match panel(&app.engine).render_for(&headers, &state).await {
-            Ok(body) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Html(Shell::new("Console — teleddns", Some(&who), &uri, &headers, body).html()),
-            )
-                .into_response(),
+            Ok(body) => (StatusCode::UNPROCESSABLE_ENTITY, Html(console_html(&who, &uri, &headers, body))).into_response(),
             Err(e) => e.into_response(),
         },
         Err(e) => e.into_response(),
@@ -406,7 +396,7 @@ const MAX_ZONES_PER_DELETE: u64 = 10_000;
 /// among them) through `Auth::profile_extra`. The timezone is a personal display preference, so it
 /// lives with the user's other settings rather than taking a slot in every page's navbar; the navbar
 /// names the zone and links here (`#timezone`, on the card's first line, with room above it for the
-/// card's title — not on the card itself, whose markup is the library's). The picker is relativelylight 0.5's `time::picker`, a
+/// card's title — not on the card itself, whose markup is the library's). The picker is relativelylight's `time::picker`, a
 /// searchable list of every zone the host knows: `time::JS` (inlined by the shell) sets the cookie
 /// and reloads, so there is no route behind it.
 pub fn tz_section(headers: &HeaderMap) -> String {

@@ -38,9 +38,8 @@ use std::net::IpAddr;
 /// its own emitters (`observe::WriteEvent::source`); the rest are teleddns's, named at the `record` /
 /// `record_local` call site.
 ///
-/// `crud` is the older spelling of `autocrud` — relativelylight renamed it (cosmetic; a bare "crud"
-/// says little in an app with CRUD screens of its own), and it is still what our pinned 0.2.1 writes.
-/// Both stay listed because the rename isn't retroactive: a stored row keeps whichever spelling was
+/// `crud` is the older spelling of `autocrud` — relativelylight renamed it in 0.3 (a bare "crud" says
+/// little in an app with CRUD screens of its own). Both stay listed because the rename isn't retroactive: a stored row keeps whichever spelling was
 /// current when it was written, until it ages out of `audit_retention_days`. `keys` is the same kind
 /// of fossil: our own API-key card wrote it until relativelylight 0.5 took the keys over, and a
 /// mint or revoke is now `auth-profile` (on `auth_api_key/{id}`). `auth-login` is 0.5's too: every
@@ -55,22 +54,37 @@ pub struct Audit {
     cookie_name: String,
 }
 
+/// Who an audit row names: the account (if there is one), how it authenticated, and from where.
+struct Actor {
+    id: Option<i32>,
+    name: String,
+    auth_type: String,
+    ip: String,
+}
+
+impl Actor {
+    fn of(principal: &Principal, auth_type: &str, ip: IpAddr) -> Actor {
+        Actor {
+            id: Some(principal.user_id),
+            name: principal.username.clone(),
+            auth_type: auth_type.into(),
+            ip: ip.to_string(),
+        }
+    }
+}
+
 impl Audit {
     pub fn new(db: DatabaseConnection, cookie_name: impl Into<String>) -> Self {
         Audit { db, cookie_name: cookie_name.into() }
     }
 
     /// Insert one audit row (best-effort — a failed audit write must never break the request).
-    #[allow(clippy::too_many_arguments)]
     async fn insert(
         &self,
         source: &str,
         operation: &str,
         target: String,
-        actor_user_id: Option<i32>,
-        actor_username: String,
-        auth_type: &str,
-        client_ip: String,
+        actor: &Actor,
         before: Option<Value>,
         after: Option<Value>,
     ) {
@@ -80,15 +94,24 @@ impl Audit {
             source: Set(source.to_string()),
             operation: Set(operation.to_string()),
             target: Set(target),
-            actor_user_id: Set(actor_user_id),
-            actor_username: Set(actor_username),
-            auth_type: Set(auth_type.to_string()),
-            client_ip: Set(client_ip),
+            actor_user_id: Set(actor.id),
+            actor_username: Set(actor.name.clone()),
+            auth_type: Set(actor.auth_type.clone()),
+            client_ip: Set(actor.ip.clone()),
             before: Set(before.map(|v| v.to_string())),
             after: Set(after.map(|v| v.to_string())),
         };
         if let Err(e) = row.insert(&self.db).await {
             tracing::warn!(error = %e, "failed to write audit row");
+        }
+    }
+
+    /// One `delete` row per removed row, each carrying the row as its before-state and named
+    /// `entity/id` — a log that cannot say what was deleted cannot be used to put it back.
+    async fn deleted(&self, source: &str, entity: &str, actor: &Actor, rows: &[Value]) {
+        for row in rows {
+            self.insert(source, "delete", target_of(entity, row.get("id")), actor, Some(row.clone()), None)
+                .await;
         }
     }
 
@@ -106,18 +129,7 @@ impl Audit {
         before: Option<Value>,
         after: Option<Value>,
     ) {
-        self.insert(
-            source,
-            operation,
-            target,
-            Some(principal.user_id),
-            principal.username.clone(),
-            auth_type,
-            ip.to_string(),
-            before,
-            after,
-        )
-        .await;
+        self.insert(source, operation, target, &Actor::of(principal, auth_type, ip), before, after).await;
     }
 
     /// Write one audit row per record that a zone deletion cascaded away, attributed to the session
@@ -133,17 +145,8 @@ impl Audit {
         if records.is_empty() {
             return;
         }
-        let (uid, uname, auth_type) = self.session_actor(headers).await;
-        let ip = ip.to_string();
-        for r in records {
-            let target = match r.get("id").and_then(Value::as_str) {
-                Some(id) => format!("rr/{id}"),
-                None => "rr".to_string(),
-            };
-            self.insert(source, "delete", target, uid, uname.clone(), auth_type, ip.clone(),
-                        Some(r.clone()), None)
-                .await;
-        }
+        let actor = self.session_actor(headers, ip).await;
+        self.deleted(source, "rr", &actor, records).await;
     }
 
     /// The same, for a surface that has already resolved its principal (the native API).
@@ -155,14 +158,7 @@ impl Audit {
         ip: IpAddr,
         records: &[Value],
     ) {
-        for r in records {
-            let target = match r.get("id").and_then(Value::as_str) {
-                Some(id) => format!("rr/{id}"),
-                None => "rr".to_string(),
-            };
-            self.record(source, "delete", target, principal, auth_type, ip, Some(r.clone()), None)
-                .await;
-        }
+        self.deleted(source, "rr", &Actor::of(principal, auth_type, ip), records).await;
     }
 
     /// Record an event with **no request behind it**: an `admin` CLI subcommand, or the first-start
@@ -181,13 +177,13 @@ impl Audit {
         before: Option<Value>,
         after: Option<Value>,
     ) {
-        self.insert(source, operation, target, None, local_actor(), "local", "local".into(), before, after)
-            .await;
+        let actor = Actor { id: None, name: local_actor(), auth_type: "local".into(), ip: "local".into() };
+        self.insert(source, operation, target, &actor, before, after).await;
     }
 
     /// Resolve the acting session user from the request cookie (the admin auto-CRUD and auth handlers
-    /// are session-authenticated). Returns `(user_id, username, auth_type)`.
-    async fn session_actor(&self, headers: &axum::http::HeaderMap) -> (Option<i32>, String, &'static str) {
+    /// are session-authenticated).
+    async fn session_actor(&self, headers: &axum::http::HeaderMap, ip: IpAddr) -> Actor {
         let jar = CookieJar::from_headers(headers);
         if let Some(cookie) = jar.get(&self.cookie_name) {
             if let Ok(Some(s)) = relativelylight::auth::session::Entity::find_by_id(cookie.value().to_string())
@@ -197,24 +193,24 @@ impl Audit {
                 if let Ok(Some(u)) =
                     relativelylight::auth::user::Entity::find_by_id(s.user_id).one(&self.db).await
                 {
-                    return (Some(u.id), u.username, "session");
+                    return Actor { id: Some(u.id), name: u.username, auth_type: "session".into(), ip: ip.to_string() };
                 }
             }
         }
-        (None, "-".into(), "none")
+        Actor { id: None, name: "-".into(), auth_type: "none".into(), ip: ip.to_string() }
     }
 
-    /// The same triple for an actor the emitter already authenticated and names (`WriteEvent::actor`).
-    /// The id is looked up so the row links to the account like a session-resolved one does.
-    async fn named_actor(&self, username: &str) -> (Option<i32>, String, &'static str) {
-        let uid = relativelylight::auth::user::Entity::find()
+    /// The same for an actor the emitter already authenticated and names (`WriteEvent::actor`). The id
+    /// is looked up so the row links to the account like a session-resolved one does.
+    async fn named_actor(&self, username: &str, ip: IpAddr) -> Actor {
+        let id = relativelylight::auth::user::Entity::find()
             .filter(relativelylight::auth::user::Column::Username.eq(username))
             .one(&self.db)
             .await
             .ok()
             .flatten()
             .map(|u| u.id);
-        (uid, username.to_string(), "session")
+        Actor { id, name: username.to_string(), auth_type: "session".into(), ip: ip.to_string() }
     }
 }
 
@@ -243,56 +239,28 @@ fn op_str(op: Operation) -> &'static str {
 #[async_trait::async_trait]
 impl WriteObserver for Audit {
     async fn on_write(&self, ev: &WriteEvent<'_>) {
-        let (uid, uname, auth_type) = match ev.actor {
+        // The address is already resolved at the edge — see the module docs.
+        let actor = match ev.actor {
             // Every `auth` event names its caller (relativelylight 0.4). Prefer that to the cookie: a
             // self-service password change rotates the session before the event fires, so the cookie
             // resolves to nobody and the row used to say `-`.
-            Some(name) => self.named_actor(name).await,
-            None => self.session_actor(ev.headers).await,
+            Some(name) => self.named_actor(name, ev.client_ip).await,
+            None => self.session_actor(ev.headers, ev.client_ip).await,
         };
-        let ip = ev.client_ip.to_string(); // already resolved at the edge — see the module docs
         // The event's `source` is stored verbatim: the library names its own emitters, and translating
-        // its vocabulary here would only hide which version wrote a row. `crud` → `autocrud` is
-        // relativelylight's own rename, which landed in 0.3.
+        // its vocabulary here would only hide which version wrote a row.
         //
-        // **A delete gets one row per record it removed.** `before_rows` carries them all (0.3.1),
-        // which matters because a bulk delete names no single row: `key` is `None` and `before` is
-        // `None`, so the honest audit of "delete all matching" used to be one line saying *something*
-        // had gone from `rr_a`. A log that cannot say what was deleted is not an audit log — and a
-        // record deleted by mistake is precisely the thing someone comes here to reconstruct.
+        // **A delete gets one row per record it removed** — `before_rows`, its only shape since 0.6, so
+        // "delete all matching" says what went, not just that something went from `rr_a`.
         if !ev.before_rows.is_empty() {
-            for row in ev.before_rows {
-                self.insert(
-                    ev.source,
-                    op_str(ev.op),
-                    target_of(ev.entity, row.get("id")),
-                    uid,
-                    uname.clone(),
-                    auth_type,
-                    ip.clone(),
-                    Some(row.clone()),
-                    None,
-                )
-                .await;
-            }
+            self.deleted(ev.source, ev.entity, &actor, ev.before_rows).await;
             return;
         }
         let target = match &ev.key {
             Some(k) => format!("{}/{}", ev.entity, k),
             None => ev.entity.to_string(),
         };
-        self.insert(
-            ev.source,
-            op_str(ev.op),
-            target,
-            uid,
-            uname,
-            auth_type,
-            ip,
-            ev.before.clone(),
-            ev.after.clone(),
-        )
-        .await;
+        self.insert(ev.source, op_str(ev.op), target, &actor, ev.before.clone(), ev.after.clone()).await;
     }
 }
 

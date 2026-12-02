@@ -150,9 +150,7 @@ pub async fn serve(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The OpenAPI document describes the three APIs this app publishes — the native JSON API, the
-    // Cloudflare facade and DDNS — and nothing else. There used to be a fourth, auto-generated from
-    // the crud engine, that existed only to feed the console's JavaScript; the console is
-    // server-rendered now, so that surface and its generator are both gone.
+    // Cloudflare facade and DDNS — and nothing else.
     let openapi = crate::api::openapi::document(env!("CARGO_PKG_VERSION"));
 
     // Handles on those same counters for the DDNS/API/CF credential checks (see `principal`): one
