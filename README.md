@@ -463,9 +463,46 @@ sudo apt install knot
 sudo dnf install knot
 ```
 
-Build teleddns and install the binary + state dirs. teleddns runs **as the `knot`
-user** so it can write Knot's zone files and reach the control socket without any
-permission juggling:
+teleddns runs **as the `knot` user** so it can write Knot's zone files and reach the
+control socket without any permission juggling.
+
+**Debian / Ubuntu: the APT repository** (the same one as the teleddns client). One
+package per architecture (amd64, arm64) serves `trixie` (Debian 13), `noble` (Ubuntu
+24.04) and `resolute` (Ubuntu 26.04). It depends on `knot`, so this installs Knot as
+well. As root:
+
+```sh
+. /etc/os-release
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://apt.telephant.eu/teleddns/pubkey.gpg -o /etc/apt/keyrings/teleddns.asc
+cat > /etc/apt/sources.list.d/teleddns.sources <<EOF
+Types: deb
+URIs: https://apt.telephant.eu/teleddns/
+Suites: ${UBUNTU_CODENAME:-$VERSION_CODENAME}
+Components: main
+Signed-By: /etc/apt/keyrings/teleddns.asc
+EOF
+apt update && apt install teleddns-server
+```
+
+The package ships the binary (`/usr/bin/teleddns-server`), the systemd unit
+(`teleddns-server.service`, not enabled until you enable it, and skipped while
+`/etc/teleddns/teleddns-server.yaml` does not exist), `/etc/teleddns` (root:knot,
+0750) and the sample config in `/usr/share/doc/teleddns-server/`. The unit creates
+`/var/lib/teleddns` (knot, 0750) and runs there, so a relative `sqlite://` path lands
+in it.
+
+**Upgrades are automatic and one-way.** `apt upgrade` restarts an enabled service,
+and the new binary runs any new migration on start, after which the previous version
+refuses to start. So before every install or upgrade the package stops the service
+and copies the SQLite database (`-wal`/`-shm` too) to
+`<db>.<old version>.<UTC time>.bak` next to it, keeping the newest five. To roll
+back: stop the service, copy a backup over the database, `apt install
+teleddns-server=<old version>`. A PostgreSQL database is not backed up: take a
+`pg_dump` first. (The backup reads `db_dsn` from the config file; a DSN set only
+through `TELEDDNS_DB_DSN` is not seen.)
+
+**Elsewhere: build it.**
 
 ```sh
 cargo build --release
@@ -579,6 +616,9 @@ ops_ip_src_allowed: ["10.9.0.0/24"]                  # Prometheus / uptime host
 ui_title: "Example DNS"                           # navbar brand
 ```
 
+With the package, the unit is already installed (`systemctl cat teleddns-server`;
+change it with `systemctl edit teleddns-server`, e.g. a `ReadWritePaths=` for a
+`knot_zone_dir` outside `/var/lib/knot`). Built by hand,
 `/etc/systemd/system/teleddns-server.service`:
 
 ```ini

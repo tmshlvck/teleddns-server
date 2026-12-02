@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Guards every push and PR; the release workflow runs only on tags.
+#
+# Not gated (yet): rustfmt -- the tree is not rustfmt-formatted, by style -- and
+# clippy warnings, which are reported but do not fail the run. Gating either is
+# a cleanup commit first and a `-D warnings` / `cargo fmt --check` here after.
+
+jobs:
+  test:
+    name: clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: clippy
+        run: cargo clippy --all-targets --locked
+
+      - name: test
+        run: cargo test --locked
+
+  msrv:
+    name: Build on MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Keep in step with rust-version in Cargo.toml.
+      - name: Install Rust 1.89
+        uses: dtolnay/rust-toolchain@1.89
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: cargo build --locked
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Reads .cargo/audit.toml: every ignored advisory is explained there.
+      - run: cargo audit

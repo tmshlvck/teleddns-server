@@ -56,3 +56,35 @@ regex = "1"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
+
+[profile.release]
+# The .deb ships the binary as built (`cargo deb --no-strip`); stripping here works for every target.
+strip = true
+
+# `cargo deb`, run by .github/workflows/release.yml; the .deb is published to apt.telephant.eu.
+[package.metadata.deb]
+maintainer = "Tomas Hlavacek <tmshlvck@gmail.com>"
+copyright = "2026, Tomas Hlavacek"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+teleddns-server is the control plane of a Knot DNS master: zones and records managed in a web \
+console, a native JSON API, a Cloudflare-compatible API and a dyndns2 endpoint. It writes zone \
+files and drives Knot through knotc; Knot serves, signs and replicates."""
+# Not $auto: the binaries are built with cargo-zigbuild against glibc 2.36 symbol versions (the
+# release workflow checks the binary needs no more than this). knot: the service runs as Knot's user,
+# writes its zone files and talks to its control socket, so it is useless without it.
+depends = "libc6 (>= 2.34), knot"
+section = "net"
+priority = "optional"
+assets = [
+    ["target/release/teleddns-server", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/teleddns-server/README.md", "644"],
+    ["DYNDNS2.md", "usr/share/doc/teleddns-server/DYNDNS2.md", "644"],
+    ["DNSSEC.md", "usr/share/doc/teleddns-server/DNSSEC.md", "644"],
+    ["CHANGELOG.md", "usr/share/doc/teleddns-server/CHANGELOG.md", "644"],
+    ["teleddns-server.sample.yaml", "usr/share/doc/teleddns-server/teleddns-server.sample.yaml", "644"],
+]
+maintainer-scripts = "debian/"
+# debian/teleddns-server.service. Not enabled on install: it needs a config first. An enabled service
+# is restarted on upgrade, which is when a new migration runs (debian/preinst backs the database up).
+systemd-units = { unit-scripts = "debian/", enable = false }

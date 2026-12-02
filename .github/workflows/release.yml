@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - v[0-9]+.*
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# A tag builds .debs for amd64 and arm64, installs each in every suite it is
+# published to, and only then publishes them to https://apt.telephant.eu/teleddns/
+# (the same APT repo as the teleddns client).
+#
+# The binaries are cross-built on the runner with cargo-zigbuild, linked against
+# glibc 2.36 symbol versions, so one package per architecture runs on every
+# suite (trixie, noble, resolute) and any newer glibc. Depends is a fixed
+# `libc6 (>= ...)` in Cargo.toml, checked against the binary below. Same
+# toolchain and versions as the teleddns client's release workflow.
+
+jobs:
+  check-version:
+    name: Check tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Compare tag against the crate version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          crate_version="$(cargo pkgid | sed 's/.*[#@]//')"
+          if [ "$tag_version" != "$crate_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $crate_version"
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: check-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+    env:
+      # The oldest glibc whose symbol versions the binary may use.
+      GLIBC: "2.36"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+
+      - name: Install cargo-zigbuild and cargo-deb
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@0.23.4,cargo-deb@3.8.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.$GLIBC
+
+      # The .deb declares a fixed Depends; make sure the binary needs nothing more.
+      - name: Check the binary against the declared Depends
+        run: |
+          bin="target/${{ matrix.target }}/release/teleddns-server"
+          file "$bin"
+          extra="$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
+                   | grep -vx -e 'libc.so.6' -e 'libm.so.6' -e 'ld-linux.*' || true)"
+          if [ -n "$extra" ]; then
+            echo "::error::$bin needs libraries outside libc6: $extra"
+            exit 1
+          fi
+          needs="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)"
+          declared="$(sed -n 's/^depends = "libc6 (>= \([0-9.]*\)).*"$/\1/p' Cargo.toml)"
+          echo "binary needs glibc $needs, Cargo.toml declares libc6 (>= $declared)"
+          if [ -z "$declared" ] || [ "$(printf '%s\n' "$needs" "$declared" | sort -V | tail -n1)" != "$declared" ]; then
+            echo "::error::the binary needs glibc $needs, raise the libc6 dependency in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Package .deb
+        run: cargo deb --no-build --no-strip --target ${{ matrix.target }} --output dist/
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+
+  # Every suite of the APT repo takes both architectures, so every pair is tested
+  # (arm64 under QEMU). The suites are the Codenames in teleinfra
+  # ansible/files/slon.telephant.eu/reprepro/teleddns/distributions.
+  test-debs:
+    name: Test .deb (${{ matrix.suite }}/${{ matrix.arch }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [trixie, noble, resolute]
+        arch: [amd64, arm64]
+        include:
+          - suite: trixie
+            image: debian:trixie
+          - suite: noble
+            image: ubuntu:noble
+          - suite: resolute
+            image: ubuntu:resolute
+          - arch: amd64
+            platform: linux/amd64
+          - arch: arm64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the ${{ matrix.arch }} .deb
+        uses: actions/download-artifact@v8
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist
+
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@v4
+
+      - name: Install, run, reinstall
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$PWD/dist:/dist" -v "$PWD/.github:/ci:ro" \
+            ${{ matrix.image }} sh /ci/deb-smoke-test.sh
+
+  publish-apt:
+    name: Publish to APT repo
+    needs: test-debs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download .deb artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          merge-multiple: true
+
+      # The key may only run `/usr/local/bin/apt-publish teleddns` on slon (teleinfra
+      # ansible/slon-reprepro.yml): a tar of .debs on stdin, each put into every
+      # suite that lists its architecture. No shell, no scp. Same key as the
+      # teleddns client's. Only the key is a secret; the host and user are
+      # repository variables, so the log names where it published.
+      - name: Upload and publish to APT repo
+        env:
+          SSH_KEY: ${{ secrets.APT_SSH_KEY }}
+          SSH_HOST: ${{ vars.APT_SSH_HOST }}
+          SSH_USER: ${{ vars.APT_SSH_USER }}
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ]; then
+            echo "::error::set the APT_SSH_KEY secret and the APT_SSH_HOST and APT_SSH_USER variables"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ls -l *.deb
+          # The runner is fresh, so the host key is accepted on first contact.
+          tar -cf - *.deb | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "${SSH_USER}@${SSH_HOST}"

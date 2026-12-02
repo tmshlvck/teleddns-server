@@ -389,6 +389,14 @@ The version in `Cargo.toml` is deliberately **not** bumped as features land; it 
 time in its own commit (`Release 0.4.4`), together with the [`CHANGELOG.md`](CHANGELOG.md) entry,
 and tagged `vX.Y.Z`.
 
+**Pushing the tag ships it.** `.github/workflows/release.yml` refuses a tag that differs from
+`Cargo.toml`, cross-builds amd64 + arm64 `.deb`s (cargo-zigbuild, glibc 2.36 symbols, `cargo deb`),
+installs and runs each one in every suite of the APT repo (`.github/deb-smoke-test.sh`), and only then
+publishes to apt.telephant.eu, from where hosts pick it up on their next `apt upgrade` — which
+restarts the service and runs any new migration. `debian/preinst` copies the SQLite database first;
+that copy is the only way back from a one-way upgrade, so keep it working. Packaging lives in
+`[package.metadata.deb]` (`Cargo.toml`) and `debian/` (unit + maintainer scripts).
+
 **The number does not encode compatibility.** Nothing depends on this crate — it is an application,
 never published — so semver's mechanical meaning does not apply and a breaking change does not have
 to bump the minor. Versions simply increment. That puts the whole weight on the changelog, so two

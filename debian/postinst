@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+	# The config holds secrets (SSO client secret) and the service reads it as
+	# knot. Left alone if it exists: a host may have its own layout.
+	if [ ! -d /etc/teleddns ]; then
+		install -d -o root -g knot -m 0750 /etc/teleddns
+	fi
+	if [ ! -f /etc/teleddns/teleddns-server.yaml ]; then
+		cat >&2 <<'EOF'
+teleddns-server installed. To configure (README, "Production deployment"):
+  install -m 0640 -g knot /usr/share/doc/teleddns-server/teleddns-server.sample.yaml \
+      /etc/teleddns/teleddns-server.yaml
+  # edit it: db_dsn, backend: knot, knot_zone_dir, ...
+  systemctl enable --now teleddns-server
+  journalctl -u teleddns-server | grep "seeded initial admin user"
+EOF
+	fi
+fi
+
+#DEBHELPER#
+
+exit 0

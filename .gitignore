@@ -14,3 +14,6 @@ teleddns-server.yaml
 
 # Playwright MCP scratch output (browser snapshots / console logs / screenshots)
 .playwright-mcp/
+
+# `cargo deb --output dist/` (release workflow)
+/dist

@@ -8,6 +8,17 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## Unreleased
+
+### Added
+
+- **Debian/Ubuntu packages**, published to https://apt.telephant.eu/teleddns/ (the teleddns client's
+  repository) for amd64 and arm64 on `trixie`, `noble` and `resolute`. A `vX.Y.Z` tag builds, tests
+  and publishes them (`.github/workflows/release.yml`). The package depends on `knot`, ships the
+  systemd unit, and **backs the SQLite database up before every install and upgrade** — an upgrade
+  restarts the service, which runs any new migration. README, "Production deployment".
+- **CI** on every push and pull request: clippy, tests, an MSRV build and `cargo audit`.
+
 ## [0.4.7] — 2026-12-02
 
 relativelylight 0.6 underneath, and a cleanup pass. **No config key changed and no migration was

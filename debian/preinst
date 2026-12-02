@@ -1,0 +1,67 @@
+#!/bin/sh
+# Back the SQLite database up before a new binary can touch it.
+#
+# An upgrade is one-way: the restart in postinst runs any new migration, and from
+# then on the previous binary refuses to start. This copy is the way back -- stop
+# the service, put the copy in place, install the old version.
+#
+# Runs on `install` too, so a host moving from a hand-installed binary to the
+# package gets a copy before its first packaged start.
+#
+# The DSN is read from /etc/teleddns/teleddns-server.yaml, the path the unit
+# passes; one supplied another way (TELEDDNS_DB_DSN in a drop-in) is not seen. A
+# PostgreSQL database is not backed up here -- take a pg_dump before upgrading.
+set -e
+
+CONFIG=/etc/teleddns/teleddns-server.yaml
+STATE=/var/lib/teleddns     # the unit's WorkingDirectory: relative paths resolve here
+KEEP=5                      # newest backups kept per database
+
+backup() {
+	[ -f "$CONFIG" ] || return 0
+	dsn=$(sed -n "s/^db_dsn:[[:space:]]*[\"']\{0,1\}\([^\"' #]*\).*/\1/p" "$CONFIG" | tail -n1)
+	[ -n "$dsn" ] || dsn=sqlite://teleddns.sqlite     # Config::default
+	case $dsn in
+	sqlite::memory:* | *mode=memory*) return 0 ;;
+	sqlite://*) db=${dsn#sqlite://} ;;
+	sqlite:*) db=${dsn#sqlite:} ;;
+	*)
+		echo "teleddns-server: database is not SQLite, not backed up -- take a dump before upgrading" >&2
+		return 0
+		;;
+	esac
+	db=${db%%\?*}
+	case $db in /*) ;; *) db=$STATE/$db ;; esac
+	[ -f "$db" ] || return 0
+
+	# Stopped, so the copy is consistent: WAL mode keeps part of the database
+	# in -wal until a checkpoint. postinst starts it again if it is enabled.
+	if [ -d /run/systemd/system ] && systemctl is-active --quiet teleddns-server.service; then
+		systemctl stop teleddns-server.service
+	fi
+
+	dest="$db.${2:-none}.$(date -u +%Y%m%dT%H%M%SZ).bak"
+	if ! cp -p "$db" "$dest"; then
+		rm -f "$dest"
+		echo "teleddns-server: could not back up $db, upgrade aborted" >&2
+		[ ! -d /run/systemd/system ] || systemctl start teleddns-server.service || true
+		exit 1
+	fi
+	for f in -wal -shm; do
+		[ ! -f "$db$f" ] || cp -p "$db$f" "$dest$f"
+	done
+	echo "teleddns-server: database backed up to $dest" >&2
+
+	# Prune: keep the newest $KEEP, with their -wal/-shm.
+	ls -1t "$db".*.bak 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
+		rm -f "$old" "$old-wal" "$old-shm"
+	done
+}
+
+case "$1" in
+install | upgrade) backup "$@" ;;
+esac
+
+#DEBHELPER#
+
+exit 0

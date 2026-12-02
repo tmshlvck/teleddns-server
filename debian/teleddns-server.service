@@ -1,0 +1,31 @@
+[Unit]
+Description=teleddns-server (DNS + DDNS control plane for Knot)
+Documentation=https://github.com/tmshlvck/teleddns-server
+After=network-online.target knot.service
+Wants=network-online.target
+# Installed but not configured yet: skip the start instead of failing it.
+ConditionPathExists=/etc/teleddns/teleddns-server.yaml
+
+[Service]
+# As Knot's user: it writes Knot's zone files and talks to its control socket.
+User=knot
+Group=knot
+ExecStart=/usr/bin/teleddns-server -c /etc/teleddns/teleddns-server.yaml
+# /var/lib/teleddns, created and owned by knot. A relative sqlite:// DSN lands here
+# (debian/preinst resolves it the same way when it backs the database up).
+StateDirectory=teleddns
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/teleddns
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Knot's zone directory and control socket. "-": a path that does not exist (Knot
+# stopped, so no /run/knot) must not fail the start with a namespace error.
+# knot_zone_dir elsewhere? Add it in a drop-in: systemctl edit teleddns-server
+ReadWritePaths=-/var/lib/knot -/run/knot
+
+[Install]
+WantedBy=multi-user.target
