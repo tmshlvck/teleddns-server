@@ -8,6 +8,31 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.9] — 2026-12-02
+
+Dependency security fixes, and one migration step made independent of a library module that
+relativelylight 0.7 removes. **No config key changed and no migration was added**, so this upgrade
+is not one-way: 0.4.8 still starts on a database 0.4.9 has run on.
+
+### Upgrading
+
+- Nothing to do.
+- Building from source now needs **Rust 1.94** (was declared 1.89, which `Cargo.lock` had already
+  outgrown: sea-orm 2.0.4 and sqlx 0.9 require 1.94).
+
+### Security
+
+- Dependency updates for four advisories `cargo audit` reported: **the bundled SQLite**
+  (`libsqlite3-sys` 0.37 → 0.40, RUSTSEC-2026-0459), `url` 2.5.9 (RUSTSEC-2026-0592), `cookie`
+  0.18.3 (RUSTSEC-2026-0594) and `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620).
+
+### Changed
+
+- **`m0010` no longer calls `relativelylight::auth::upgrade`**, which 0.7 removes; it carries the
+  six column definitions and the `passkey_handle` index itself. Same statements: a pre-0.5 database
+  upgraded by 0.4.9 ends up with exactly the schema 0.4.8 gives it, and a database where `m0010`
+  has already run is not touched.
+
 ## [0.4.8] — 2026-12-02
 
 Packaging only: the first release published as a `.deb`. **No code changed since 0.4.7** — no config
