@@ -8,6 +8,46 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.11] — 2026-12-05
+
+relativelylight 0.7, which brings security fixes that reach teleddns, and migrations that no longer
+read the live entities. **No config key changed and no migration was added**, so this upgrade is
+not one-way: 0.4.10 still starts on a database 0.4.11 has run on.
+
+### Upgrading
+
+- Nothing to do for most hosts.
+- **SSO with the default `username_claim: email`:** a token whose `email_verified` is `false` is
+  now refused. If your provider doesn't verify addresses (Keycloak with "verify email" off), turn
+  verification on, or key accounts on a claim users can't set. A provider that sends no
+  `email_verified` at all is unaffected.
+- **Users with 2FA on** turn it off or re-enrol with a code from the authenticator or a recovery
+  code, no longer with their password. A user who lost the phone signs in with one recovery code
+  and uses another to turn 2FA off; one with no codes left needs a manager, as before.
+
+### Security
+
+- **Behind HAProxy, a caller could choose its own client address.** HAProxy's `option forwardfor`
+  adds its own `X-Forwarded-For` line after any the caller sent, and the address was read from the
+  caller's line. With `trust_proxy: true`, that address is what the lockout, `ip_src_allowed`, the
+  audit log and a DDNS update without `myip` use. The last line is read now (relativelylight 0.7),
+  which is the entry the README always said was used. Caddy and nginx append to one line and were
+  not affected.
+- From relativelylight 0.7: a password re-entered between TOTP guesses no longer resets the
+  account's lockout count, failures are counted atomically (parallel guesses counted as one), a
+  TOTP code can't be spent twice by two simultaneous requests, closing an account ends its
+  sessions, and the auth pages are `Cache-Control: no-store`.
+
+### Changed
+
+- **relativelylight 0.6 → 0.7.** HTTP `Basic` credentials no longer exempt a request from the
+  library's CSRF check. DDNS, the native API and the Cloudflare facade don't go through that check,
+  so a router updating with a username and password is unaffected.
+- **The migrations build from a frozen copy of the entities** (`src/migration/frozen.rs`, as of
+  0.4.10) instead of the live models, so a later model change can't alter what an earlier step
+  does. Same schema: fresh and upgraded databases come out identical to 0.4.10's, on SQLite and
+  PostgreSQL.
+
 ## [0.4.10] — 2026-12-02
 
 Packaging fixes, before any host installs the package. **No code, config key or migration changed.**
