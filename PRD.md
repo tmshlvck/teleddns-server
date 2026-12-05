@@ -851,7 +851,7 @@ Rust 2021 / `tokio`; `axum` 0.8; `SeaORM` 2.0 (`sqlx-sqlite` + `sqlx-postgres`,
 for layered config; `prometheus` for metrics; `tracing` for structured logs.
 Passwords are argon2id (via the library); API keys are SHA-256-hashed. Built on
 [`relativelylight`](https://github.com/tmshlvck/relativelylight) — a crates.io
-dependency at `version = "0.6"` (one compatible range for a `0.x` crate; `Cargo.lock`
+dependency at `version = "0.7"` (one compatible range for a `0.x` crate; `Cargo.lock`
 pins the exact version), feature `sso` (everything else is always compiled). **No front-end dependency beyond Bootstrap 5's stylesheet:** the console is
 server-rendered HTML with no framework, no build step and no script file.
 

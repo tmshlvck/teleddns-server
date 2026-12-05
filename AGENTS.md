@@ -11,7 +11,7 @@ deviates from the dyn API) is [`DYNDNS2.md`](DYNDNS2.md) — keep it in step wit
 
 A Rust rewrite of a co-located DNS + Dynamic-DNS control-plane for a Knot DNS
 master, built on the [`relativelylight`](https://github.com/tmshlvck/relativelylight)
-back-office library (a **crates.io dependency**, `version = "0.6"` in `Cargo.toml`). The library
+back-office library (a **crates.io dependency**, `version = "0.7"` in `Cargo.toml`). The library
 provides the SeaORM CRUD engine + metadata, the server-rendered admin UI
 (`crud::Admin` — plain HTML fragments, no JavaScript framework), and `auth`
 (users/groups/sessions/login/profile, argon2id, TOTP, API keys, the `Authz` gate). Everything
@@ -151,7 +151,10 @@ password + 2FA), then exercise `/api/...`.
   the `crud` engine (`engine.csrf(auth.csrf())` in `web/entities.rs`) render and enforce it. The app
   owns no cookie-authenticated form of its own; one added must carry `Csrf::hidden_input(&s.csrf)` from the `ProfileSection` and check `Csrf::verify`.
   Bearer-authenticated surfaces are exempt by design, so `/api` and `/client/v4` stay
-  header-only.
+  header-only. **DDNS also takes HTTP Basic and has no CSRF check at all** — none of the three API
+  surfaces is behind `csrf::enforce` or calls `Csrf::verify`. Keep it that way: since relativelylight
+  0.7, `Basic` no longer exempts a request (a browser sends it by itself), so routing `/nic/update`
+  through the library's guard would `403` every router that updates with a username and password.
 - **The library schedules nothing; the worker does.** `relativelylight` spawns no tasks, so
   `Auth::prune` (expired sessions on *both* clocks + expired lockout rows) is called hourly from
   `backend::worker`, next to the reconcile and full-resync passes (a method, because only the handle
@@ -320,10 +323,10 @@ password + 2FA), then exercise `/api/...`.
   account's id to the library's manager page, `/profile/{id}` — the only path that turns off another
   user's 2FA and the reset that revokes the target's sessions and re-authenticates the admin. The
   console's form sets an account's *first* password only.
-- `relativelylight` is a **crates.io dependency** (`version = "0.6"`; we are on **0.6.0**). For a
+- `relativelylight` is a **crates.io dependency** (`version = "0.7"`; we are on **0.7.0**). For a
   `0.x` crate that is one compatible range — a patch is picked up, a behaviour break bumps the minor —
   but read the changelog even for a patch (0.4.1 broke in one), and `Cargo.lock` pins the exact
-  version regardless. Moving to `0.7` is a read of the library's `CHANGELOG.md` and
+  version regardless. Moving to `0.8` is a read of the library's `CHANGELOG.md` and
   `docs/MIGRATION-*.md`, not a version bump; how earlier moves landed here is in our `CHANGELOG.md`
   and `git log`. What stays true, and is easy to get wrong:
   - **SeaORM is the library's major (2.0)**, since our entities and `DatabaseConnection` go straight

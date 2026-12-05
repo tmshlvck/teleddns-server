@@ -340,7 +340,10 @@ their next sign-in (a badge by their name says so).
 turning it off, and a manager's reset or 2FA-disable (which take the *manager's* own factor,
 not the target's). A current password or a fresh TOTP code satisfies it; a code spent this
 way cannot then be used to log in. An SSO account has no local factor to ask for and passes
-unchallenged.
+unchallenged. **With 2FA on, turning it off or re-enrolling takes the second factor, not the
+password**: a code from the authenticator, or a recovery code (spent). A user who lost the phone
+signs in with one recovery code and turns 2FA off or re-enrols with another; one with no codes
+left needs a manager.
 
 **TOTP recovery codes.** Enrolling 2FA now issues ten single-use codes, shown once. Submit
 one in place of the authenticator code at login when the phone isn't available; `/profile`
@@ -356,6 +359,11 @@ Optional OpenID Connect login (Authorization Code + PKCE), via relativelylight's
 the callback URL is `<public_url>/login/sso/<name>/callback` (register that at the
 IdP). On first login an SSO user is created (`auto_register: true` by default) as
 an external account — no local password/2FA.
+
+With the default `username_claim: email`, a token whose `email_verified` is `false` is refused:
+the address is the account's key, and an unverified one is anyone's to type. A provider that sends
+no `email_verified` at all is unaffected. If yours doesn't verify addresses (Keycloak with
+"verify email" off), turn verification on, or key accounts on a claim users can't set.
 
 Because such an account has no local password, **an SSO user cannot use HTTP Basic on
 the DDNS endpoint** (the attempt is refused with `badauth`); they mint an API key on
