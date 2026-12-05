@@ -70,7 +70,7 @@ password + 2FA), then exercise `/api/...`.
 | `db.rs` | connection; SQLite DSN normalization |
 | `app.rs` | `AppState`, router composition, server bootstrap, admin seed |
 | `model/` | SeaORM entities: `zone` (SOA inline), `rr` (one table per type, macro), `roles` (zone_role/rr_role), `sync_task`, `idempotency`, `audit` |
-| `migration/` | versioned `sea-orm-migration` steps (auth tables via the library + app tables + audit) |
+| `migration/` | versioned `sea-orm-migration` steps (`mod.rs`), built from `frozen.rs` — the time capsule of every entity (ours + relativelylight's auth tables) as of 0.4.10; `m0001.sqlite.sql` pins what `m0001` builds |
 | `authz.rs` | `Level` algebra, the `min()` cap, `effective_level`, `user_groups` |
 | `principal.rs` | resolve HTTP Basic / API key → `Principal`; the one place credential failures are counted + metered (keys: `Auth::identify_key`, which brakes them itself) |
 | `stats.rs` | the numbers `/healthcheck`, `/metrics` and the dashboard all report — one `Stats::gather`, one `warnings()` predicate, so the three can't disagree |
@@ -256,17 +256,22 @@ password + 2FA), then exercise `/api/...`.
   place the app still has to reconstruct what the library's delete will match — unavoidable, because
   `WriteEvent::before_rows` can only carry rows the engine itself removed. **If you add another
   cascade, ask what it makes invisible.**
-- **A migration that adds a column must be guarded by `has_column`.** `m0001_init` builds its tables
-  from the **live** entity definitions, so the moment a model gains a field, `m0001` starts creating
-  it too — a fresh database then has the column before the `ALTER` step runs, and an unguarded
-  `add_column` is a `duplicate column name` at boot. `m0003` and `m0007` are the worked examples.
-  The same holds for the library's tables — `m0001` builds them from the live
-  `auth::table_create_statements` — so `m0010` guards each of the columns relativelylight 0.5 added.
+- **The migrations build from a time capsule; a schema change is a new step.** `m0001_init` — and
+  every later step that builds a table from an entity (`m0002`, `m0005`, `m0009`, `m0010`) — reads
+  the **frozen** copies in `src/migration/frozen.rs` (ours *and* relativelylight 0.6.0's, the
+  `rr_entity!` macro included), never `crate::model` or the library. So a step can assume exactly the
+  schema the steps before it left, and **a step that adds a column just adds it**: no `has_column`
+  guard. (Through 0.4.10 the steps read the live entities, so a fresh database already had every new
+  column and `m0003`–`m0010` had to guard; those guards are history and stay.) Two tests hold this in
+  place: `m0001_is_frozen` pins what `m0001` builds against `m0001.sqlite.sql`, and
+  `migrations_match_live_entities` fails when a model — or a library upgrade — changes without the
+  step to match. **Never edit `frozen.rs`**, and don't reach into it from a new step either: a step
+  that needs an entity's shape freezes its own copy beside it.
 - **A shipped migration owns its statements.** Applied history cannot be deleted (the migrator refuses
-  to start with an applied step missing), so a step must not depend on a library helper that a later
-  library removes: `m0010` spells out the columns relativelylight 0.5's `auth::upgrade` used to hand
-  it, because 0.7 removes that module. Building *tables* from the library's live entities is fine and
-  is what `m0001` does; a frozen column list is the part that has to be ours.
+  to start with an applied step missing), so a step must not depend on a library helper or a live
+  entity that a later version changes or removes: `m0010` spells out the columns relativelylight
+  0.5's `auth::upgrade` used to hand it, because 0.7 removes that module, and every table-building
+  step reads `frozen.rs` for the same reason.
 - **A shipped migration is never renumbered.** `Migrator::migrations()` is the truth; the two
   `TODO-*.md` plans carry *proposed* numbers that go stale the moment anything else ships. Check the
   vec before picking one, and renumber the plan, not the code.

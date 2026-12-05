@@ -2,15 +2,24 @@
 //! [`Migrator::up`]. Migrations are applied once and recorded in a `seaql_migrations` table, so
 //! restarts and upgrades are safe.
 //!
-//! A single migration creates the relativelylight `auth` tables (via
-//! `relativelylight::auth::table_create_statements`) plus every app-owned table, in FK-safe order
-//! (referenced tables first) — all from the *current* entity definitions, so a fresh DB always gets
-//! the full column set (lifecycle timestamps included) in one shot. This is schema v1: no deployed
-//! DB predates it, so there's nothing to preserve compatibility with. Later schema changes go in
-//! *new* migration structs appended to [`Migrator::migrations`] — never edit a migration that has
-//! shipped.
+//! `m0001_init` creates the relativelylight `auth` tables plus every app-owned table, in FK-safe
+//! order (referenced tables first), from the **frozen** entity copies in [`frozen`] — a
+//! "time capsule", not the live `crate::model`. Every later step that builds a table from an entity
+//! (`m0002`, `m0005`, `m0009`, `m0010`) uses the same copies. So each step builds the same thing
+//! forever, and a later step can assume exactly the schema the steps before it left: a step that
+//! adds a column simply adds it. (Through 0.4.10 the steps read the live entities, which is why
+//! `m0003`–`m0010` each guard with `has_column` — on a fresh database `m0001` had already built what
+//! they add. Those guards are history now and stay as they are.)
+//!
+//! Schema changes go in *new* migration structs appended to [`Migrator::migrations`] — never edit a
+//! migration that has shipped, and never edit [`frozen`]. The `tests` module checks both halves of
+//! that: what `m0001` builds on SQLite is pinned statement for statement, and the fully migrated
+//! schema must match what the live entities would build (so a model change without its migration
+//! fails).
 
 use sea_orm_migration::prelude::*;
+
+mod frozen;
 
 pub struct Migrator;
 
@@ -50,21 +59,38 @@ mod m0001_init {
         async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
             let backend = m.get_database_backend();
 
-            // relativelylight auth tables — every one `auth::table_create_statements` reports (users,
-            // groups, sessions, lockout counters, recovery codes and, since 0.5, API keys + passkeys).
-            for stmt in relativelylight::auth::table_create_statements(backend) {
-                m.create_table(stmt).await?;
-            }
-
-            // App tables, referenced-first: zone before rr_*; auth (above) before the grant tables.
-            // (`api_key` was ours until relativelylight 0.5 took the keys over — `m0010`.)
+            // Everything below comes from the frozen copies in `frozen`, never from
+            // `crate::model` or the library: this step must build the same tables for as long as it
+            // exists. Frozen after 0.4.10; the copies are the entities as they stood then, so a
+            // database built before the freeze and one built after are the same.
+            use super::frozen::{
+                audit, auth, idempotency, rr, rr_role, sync_task, zone, zone_role,
+            };
             let schema = Schema::new(backend);
-            use crate::model::{audit, idempotency, rr, rr_role, sync_task, zone, zone_role};
             macro_rules! create {
                 ($($ent:expr),* $(,)?) => {{
                     $( m.create_table(schema.create_table_from_entity($ent)).await?; )*
                 }};
             }
+
+            // relativelylight 0.6.0's auth tables, in the order its `auth::table_create_statements`
+            // listed them (users, groups, sessions, lockout counters, recovery codes, API keys,
+            // passkeys).
+            create!(
+                auth::user::Entity,
+                auth::group::Entity,
+                auth::user_group::Entity,
+                auth::session::Entity,
+                auth::username_lockout::Entity,
+                auth::ip_lockout::Entity,
+                auth::totp_recovery::Entity,
+                auth::api_key::Entity,
+                auth::passkey::Entity,
+                auth::webauthn_challenge::Entity,
+            );
+
+            // App tables, referenced-first: zone before rr_*; auth (above) before the grant tables.
+            // (`api_key` was ours until relativelylight 0.5 took the keys over — `m0010`.)
             create!(zone::Entity);
             create!(
                 rr::a::Entity, rr::aaaa::Entity, rr::ns::Entity, rr::ptr::Entity, rr::cname::Entity,
@@ -166,10 +192,9 @@ mod m0002_lockout {
             let backend = m.get_database_backend();
             let schema = sea_orm::Schema::new(backend);
             for mut entity_stmt in [
-                schema.create_table_from_entity(
-                    relativelylight::auth::lockout::username_entity::Entity,
-                ),
-                schema.create_table_from_entity(relativelylight::auth::lockout::ip_entity::Entity),
+                // Frozen copies (see `frozen`), not the library's live entities.
+                schema.create_table_from_entity(super::frozen::auth::username_lockout::Entity),
+                schema.create_table_from_entity(super::frozen::auth::ip_lockout::Entity),
             ] {
                 m.create_table(entity_stmt.if_not_exists().to_owned()).await?;
             }
@@ -338,7 +363,7 @@ mod m0005_session_clocks_and_recovery {
             let backend = m.get_database_backend();
             let schema = sea_orm::Schema::new(backend);
             let mut stmt = schema
-                .create_table_from_entity(relativelylight::auth::recovery::entity::Entity);
+                .create_table_from_entity(super::frozen::auth::totp_recovery::Entity); // frozen copy
             m.create_table(stmt.if_not_exists().to_owned()).await?;
 
             if !m.has_column("auth_session", "last_seen_at").await? {
@@ -813,12 +838,14 @@ mod m0008_auth_cascades {
 /// runtime (sqlx enables them per connection), so the delete was refused rather than allowed to
 /// leave unreachable rows. What changes is that it now succeeds.
 ///
-/// **The DDL is generated from the live entities**, not transcribed: fourteen tables with different
-/// rdata columns is fourteen chances to mistype one, and a hand-written copy would drift from what
-/// `m0001_init` builds for a fresh database. Same guard, same rebuild and the same one-connection
-/// reasoning as [`m0008_auth_cascades`], whose notes apply here in full.
+/// **The DDL is generated from entities**, not transcribed: fourteen tables with different rdata
+/// columns is fourteen chances to mistype one. They are the frozen copies `m0001_init` builds from
+/// (`frozen::rr`), so the rebuild is the table `m0001` would create — and stays that, however the live
+/// `crate::model::rr` changes later. (Until the freeze this read the live entities.) Same guard, same
+/// rebuild and the same one-connection reasoning as [`m0008_auth_cascades`], whose notes apply here in
+/// full.
 mod m0009_rr_zone_cascade {
-    use crate::model::rr;
+    use super::frozen::rr;
     use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Iterable, Schema, Statement};
     use sea_orm_migration::prelude::*;
 
@@ -1005,7 +1032,7 @@ mod m0009_rr_zone_cascade {
 ///
 /// **One-way**, like `m0008`: the previous binary would find its `api_key` gone. `down` is empty.
 mod m0010_relativelylight_0_5 {
-    use relativelylight::auth::{api_key, passkey};
+    use super::frozen::auth::{api_key, passkey, webauthn_challenge};
     use sea_orm::{ConnectionTrait, Schema, Statement};
     use sea_orm_migration::prelude::*;
 
@@ -1043,13 +1070,13 @@ mod m0010_relativelylight_0_5 {
             move_api_keys(m).await?;
 
             // 0.5's three new tables. `IF NOT EXISTS`, so the `auth_api_key` just renamed into place
-            // stays as it is. Built from the library's live entities, as `m0001` builds the rest: a
-            // database old enough to lack them gets them as the library defines them today.
+            // stays as it is. Built from the frozen copies `m0001` builds from (relativelylight
+            // 0.6.0's); until the freeze, from the library's live entities — the same tables then.
             let schema = Schema::new(m.get_database_backend());
             for mut stmt in [
-                schema.create_table_from_entity(api_key::entity::Entity),
-                schema.create_table_from_entity(passkey::entity::Entity),
-                schema.create_table_from_entity(passkey::challenge::Entity),
+                schema.create_table_from_entity(api_key::Entity),
+                schema.create_table_from_entity(passkey::Entity),
+                schema.create_table_from_entity(webauthn_challenge::Entity),
             ] {
                 m.create_table(stmt.if_not_exists().to_owned()).await?;
             }
@@ -1126,5 +1153,173 @@ mod m0010_relativelylight_0_5 {
         }
         tracing::info!("m0010: api_key is now relativelylight's auth_api_key; every key keeps working");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::{ConnectionTrait, Database, DatabaseConnection, Schema, Statement};
+    use std::collections::BTreeMap;
+
+    async fn rows(db: &DatabaseConnection, sql: &str) -> Vec<sea_orm::QueryResult> {
+        db.query_all_raw(Statement::from_string(db.get_database_backend(), sql)).await.unwrap()
+    }
+
+    fn text(r: &sea_orm::QueryResult, col: &str) -> String {
+        r.try_get::<String>("", col).unwrap()
+    }
+
+    /// The `CREATE` statements `m0001` alone leaves in a fresh SQLite database, one per line, sorted
+    /// by object name.
+    async fn m0001_sqlite_ddl() -> Vec<String> {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        Migrator::up(&db, Some(1)).await.unwrap();
+        rows(
+            &db,
+            "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' \
+             AND name <> 'seaql_migrations' AND sql IS NOT NULL ORDER BY name",
+        )
+        .await
+        .iter()
+        .map(|r| format!("{};", text(r, "sql")))
+        .collect()
+    }
+
+    /// **`m0001` builds the same tables forever** — the time capsule in `frozen` works only
+    /// if nothing reaches into it. This pins its output, statement for statement, against
+    /// `m0001.sqlite.sql`, which was generated from the step before the freeze (0.4.10).
+    ///
+    /// If this fails after a change to `frozen`: undo the change — a schema change is a new
+    /// migration step. If it fails after a **SeaORM upgrade** with nothing else changed, SeaORM now
+    /// renders the same entities differently (1.1 → 2.0 turned `bigint` into `integer` on SQLite, for
+    /// one): check the new form means the same thing, then regenerate the file from the new output.
+    #[tokio::test]
+    async fn m0001_is_frozen() {
+        let pinned: Vec<&str> = include_str!("m0001.sqlite.sql")
+            .lines()
+            .filter(|l| !l.starts_with("--") && !l.trim().is_empty())
+            .collect();
+        let built = m0001_sqlite_ddl().await;
+        assert_eq!(built, pinned, "m0001_init no longer builds what it built when frozen");
+    }
+
+    /// One table, as far as the drift check compares it: each column's affinity, nullability and
+    /// primary-key position, and each foreign key with its `ON DELETE`.
+    type Shape = (BTreeMap<String, String>, Vec<String>);
+
+    /// SQLite's column-affinity rule (§3.1 of its datatype docs), so `bigint` from an `ALTER` and
+    /// `integer` from `create_table_from_entity` compare equal — they are the same column.
+    fn affinity(decl: &str) -> &'static str {
+        let t = decl.to_ascii_uppercase();
+        if t.contains("INT") {
+            "INTEGER"
+        } else if ["CHAR", "CLOB", "TEXT"].iter().any(|k| t.contains(k)) {
+            "TEXT"
+        } else if t.is_empty() || t.contains("BLOB") {
+            "BLOB"
+        } else if ["REAL", "FLOA", "DOUB"].iter().any(|k| t.contains(k)) {
+            "REAL"
+        } else {
+            "NUMERIC"
+        }
+    }
+
+    async fn shapes(db: &DatabaseConnection) -> BTreeMap<String, Shape> {
+        let mut out = BTreeMap::new();
+        let tables = rows(
+            db,
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' AND name <> 'seaql_migrations'",
+        )
+        .await;
+        for t in tables.iter().map(|r| text(r, "name")) {
+            let cols = rows(
+                db,
+                &format!(
+                    "SELECT name, type, \"notnull\" AS nn, pk FROM pragma_table_info('{t}')"
+                ),
+            )
+            .await
+            .iter()
+            .map(|r| {
+                let nn: i32 = r.try_get("", "nn").unwrap();
+                let pk: i32 = r.try_get("", "pk").unwrap();
+                (text(r, "name"), format!("{} nn={nn} pk={pk}", affinity(&text(r, "type"))))
+            })
+            .collect();
+            let mut fks: Vec<String> = rows(
+                db,
+                &format!(
+                    "SELECT \"from\" AS f, \"table\" AS t, \"to\" AS c, on_delete AS d \
+                     FROM pragma_foreign_key_list('{t}')"
+                ),
+            )
+            .await
+            .iter()
+            .map(|r| format!("{} -> {}.{} ON DELETE {}", text(r, "f"), text(r, "t"), text(r, "c"), text(r, "d")))
+            .collect();
+            fks.sort();
+            out.insert(t, (cols, fks));
+        }
+        out
+    }
+
+    /// **The migrations and the live entities agree.** A fresh database built by the migrator must
+    /// have the tables, columns and foreign keys that `create_table_from_entity` would build from
+    /// today's `crate::model` and today's relativelylight entities. Now that `m0001` is frozen, this is
+    /// what catches a model change (or a library upgrade) that arrived without the migration step to
+    /// match — the migrator would otherwise happily build a schema the code no longer fits.
+    ///
+    /// Compared: per table, each column's SQLite affinity, `NOT NULL` and primary-key position, and
+    /// each foreign key with its `ON DELETE`. Not compared: defaults (an `ALTER ADD COLUMN … NOT NULL`
+    /// must carry one the entity needn't), column order (an added column lands last), and indexes (the
+    /// migrator names its own).
+    #[tokio::test]
+    async fn migrations_match_live_entities() {
+        let migrated = Database::connect("sqlite::memory:").await.unwrap();
+        Migrator::up(&migrated, None).await.unwrap();
+
+        let live = Database::connect("sqlite::memory:").await.unwrap();
+        let backend = live.get_database_backend();
+        let schema = Schema::new(backend);
+        use crate::model::{audit, idempotency, rr, rr_role, sync_task, zone, zone_role};
+        let mut stmts = relativelylight::auth::table_create_statements(backend);
+        stmts.extend([
+            schema.create_table_from_entity(zone::Entity),
+            schema.create_table_from_entity(rr::a::Entity),
+            schema.create_table_from_entity(rr::aaaa::Entity),
+            schema.create_table_from_entity(rr::ns::Entity),
+            schema.create_table_from_entity(rr::ptr::Entity),
+            schema.create_table_from_entity(rr::cname::Entity),
+            schema.create_table_from_entity(rr::txt::Entity),
+            schema.create_table_from_entity(rr::mx::Entity),
+            schema.create_table_from_entity(rr::srv::Entity),
+            schema.create_table_from_entity(rr::caa::Entity),
+            schema.create_table_from_entity(rr::sshfp::Entity),
+            schema.create_table_from_entity(rr::tlsa::Entity),
+            schema.create_table_from_entity(rr::dnskey::Entity),
+            schema.create_table_from_entity(rr::ds::Entity),
+            schema.create_table_from_entity(rr::naptr::Entity),
+            schema.create_table_from_entity(zone_role::Entity),
+            schema.create_table_from_entity(rr_role::Entity),
+            schema.create_table_from_entity(sync_task::Entity),
+            schema.create_table_from_entity(idempotency::Entity),
+            schema.create_table_from_entity(audit::Entity),
+        ]);
+        for stmt in &stmts {
+            live.execute(stmt).await.unwrap();
+        }
+
+        let (want, got) = (shapes(&live).await, shapes(&migrated).await);
+        let names = |m: &BTreeMap<String, Shape>| m.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&got), names(&want), "migrated tables differ from the live entities");
+        for (table, shape) in &want {
+            assert_eq!(
+                &got[table], shape,
+                "table `{table}`: the migrated schema differs from the live entity — a model change \
+                 needs a migration step"
+            );
+        }
     }
 }
