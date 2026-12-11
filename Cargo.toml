@@ -1,6 +1,6 @@
 [package]
 name = "teleddns-server"
-version = "0.4.12"
+version = "0.4.13"
 edition = "2021"
 rust-version = "1.94"   # sea-orm 2.0.4 and sqlx 0.9 declare it (relativelylight 0.7 itself: 1.89)
 license = "GPL-3.0-or-later"

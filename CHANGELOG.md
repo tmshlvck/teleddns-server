@@ -8,6 +8,26 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.13] — 2026-12-11
+
+A security release: dependency updates only. **No config key changed and no migration was added**,
+so this upgrade is not one-way: 0.4.12 still starts on a database 0.4.13 has run on.
+
+### Upgrading
+
+- Nothing to do. Every host should take this one: an unauthenticated request can crash 0.4.12 and
+  earlier.
+
+### Security
+
+- **serde_json 1.0.154 → 1.0.157** (RUSTSEC-2026-0650, -0649, -0659). The one that reaches
+  teleddns is RUSTSEC-2026-0650: parsing deeply nested JSON could overflow the stack and abort the
+  process. The native API's and the Cloudflare facade's create/update handlers parse the body
+  before checking the credential, so any caller admitted by `ip_src_allowed` could take the server
+  down with one request and no key.
+- Yanked releases replaced: serde, serde_core and serde_derive 1.0.230, pin-project-lite 0.2.19,
+  ecdsa 0.17.1.
+
 ## [0.4.12] — 2026-12-11
 
 relativelylight 0.7.3, and two console listing orders. **No config key changed and no migration was
