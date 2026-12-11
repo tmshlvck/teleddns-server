@@ -323,7 +323,7 @@ password + 2FA), then exercise `/api/...`.
   account's id to the library's manager page, `/profile/{id}` — the only path that turns off another
   user's 2FA and the reset that revokes the target's sessions and re-authenticates the admin. The
   console's form sets an account's *first* password only.
-- `relativelylight` is a **crates.io dependency** (`version = "0.7"`; we are on **0.7.0**). For a
+- `relativelylight` is a **crates.io dependency** (`version = "0.7"`; we are on **0.7.3**). For a
   `0.x` crate that is one compatible range — a patch is picked up, a behaviour break bumps the minor —
   but read the changelog even for a patch (0.4.1 broke in one), and `Cargo.lock` pins the exact
   version regardless. Moving to `0.8` is a read of the library's `CHANGELOG.md` and

@@ -157,6 +157,9 @@ pub async fn build_engine(
     // record table's `?sort=zone` into `ORDER BY zone.origin`: the RR tables sort by the zone name
     // shown in the cell rather than the numeric foreign key behind it.
     z.label_column("origin");
+    // …and list them by it (relativelylight 0.7.1): the zone table, and every record form's zone
+    // `<select>`, read alphabetically rather than in creation order.
+    z.default_sort("origin");
     crud.register(z, gate.clone());
 
     // One RR table per type. `reg_rr!` applies the shared Name/TTL/Zone metadata, then the listed
@@ -293,6 +296,8 @@ pub async fn build_engine(
     }
     a.field("ts").datetime();
     a.label_sql("{self}.ts || ' ' || {self}.operation || ' ' || {self}.target");
+    // Newest first: what someone opens the audit log for is what just happened.
+    a.default_sort_desc("ts");
     crud.register(a, gate.clone());
 
     crud.check().await?;
