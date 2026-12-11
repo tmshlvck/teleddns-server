@@ -8,6 +8,23 @@ major/minor/patch split carries no mechanical meaning and is not used to encode 
 Versions increment; **anything an operator must do is called out under "Upgrading" in the entry**,
 whatever the number does. Read that section, not the digits.
 
+## [0.4.12] — 2026-12-11
+
+relativelylight 0.7.3, and two console listing orders. **No config key changed and no migration was
+added**, so this upgrade is not one-way: 0.4.11 still starts on a database 0.4.12 has run on.
+
+### Upgrading
+
+- Nothing to do.
+
+### Changed
+
+- **relativelylight 0.7.0 → 0.7.3.** A record form's Zone field is now marked required and its
+  `<select>` no longer offers a blank choice — which saving always refused anyway.
+- **Zones list by origin** in the console: the zone table and every record form's zone `<select>`,
+  rather than in creation order.
+- **The audit log lists newest first.**
+
 ## [0.4.11] — 2026-12-05
 
 relativelylight 0.7, which brings security fixes that reach teleddns, and migrations that no longer
